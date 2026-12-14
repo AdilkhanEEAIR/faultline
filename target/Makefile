@@ -19,8 +19,10 @@ LDFLAGS :=
 
 COMMON_HDRS := common/fl_common.h common/fl_status.h
 STATUS_SRC  := common/fl_status.c
+FAULTD_SRC  := faultd/main.c faultd/out.c faultd/probes.c faultd/procs.c
+FAULTD_HDRS := faultd/out.h faultd/probes.h faultd/procs.h
 
-PROGRAMS := hello sensor_drv actuator_drv controller supervisor flstat fljitter
+PROGRAMS := hello sensor_drv actuator_drv controller supervisor flstat fljitter faultd
 
 BINS := $(addprefix $(OUT)/,$(PROGRAMS))
 
@@ -47,3 +49,7 @@ $(OUT)/flstat: tools/flstat.c $(STATUS_SRC) $(COMMON_HDRS)
 
 $(OUT)/fljitter: tools/fljitter.c common/fl_common.h
 	$(CC) $(CFLAGS) -o $@ tools/fljitter.c $(LDFLAGS)
+
+# The socket API lives in libsocket on QNX.
+$(OUT)/faultd: $(FAULTD_SRC) $(FAULTD_HDRS) $(STATUS_SRC) $(COMMON_HDRS)
+	$(CC) $(CFLAGS) -Ifaultd -o $@ $(FAULTD_SRC) $(STATUS_SRC) $(LDFLAGS) -lsocket
