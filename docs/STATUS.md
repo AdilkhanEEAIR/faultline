@@ -1,19 +1,22 @@
 # Verification status
 
-What was run on a real QNX 8.0 target, with which result. Output blocks are
+What was run on the QNX 8.0 target, with which result. The target is a virtual
+machine running the real QNX 8.0 kernel and the real target binaries; no
+physical hardware was used. Output blocks are
 pasted from the runs; `<target-ip>` replaces the address.
 
 ## Tested configuration
 
 | | |
 |---|---|
-| Target | QNX OS 8.0.0, x86_64 virtual machine built with `mkqnximage --type=vbox`, 2 virtual CPUs |
+| Target | QNX OS 8.0.0 virtual machine, x86_64, 2 virtual CPUs, built with QNX's own image tool `mkqnximage` (`--type=vbox`) |
 | Hypervisor | VirtualBox 7.2 on a Windows 11 host with Hyper-V active (VirtualBox runs on the Windows Hypervisor Platform; guest timers are coarse, see below) |
 | Toolchain | QNX SDP 8.0 hosted on Windows, `qcc -Vgcc_ntox86_64`, GCC 12.2.0 |
 | Host tools | Node.js 24.22.3 |
 | Demo control loop | 100 ms period (`examples/demo.system.yaml`), unless a row says 10 ms |
 
-Not tested: QEMU images, aarch64, physical hardware.
+Not tested: aarch64 and physical hardware. `mkqnximage --type=qemu` builds the
+same system for QEMU on a Linux host; that image has not been run here.
 
 ## Recorded runs
 

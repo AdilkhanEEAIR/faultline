@@ -11,7 +11,7 @@ recovery budget.
 
 Needed on the host: QNX SDP 8.0 (in `~/qnx800`, or anywhere with `QNX_SDP_DIR`
 pointing to it), Node.js 22.18 or newer, `ssh` and `scp`. Needed as a target: a
-QNX 8.0 system reachable over SSH as `root`, with a writable `/data`.
+QNX 8.0 system reachable over SSH as `root` (a `mkqnximage` virtual machine is enough), with a writable `/data`.
 
 ```
 git clone https://github.com/AdilkhanEEAIR/faultline.git
@@ -53,11 +53,13 @@ Exit codes: `0` all budgets met, `1` at least one violated, `2` tool error.
 | | |
 |---|---|
 | QNX version | QNX OS 8.0.0, built with QNX SDP 8.0 (the non-commercial licence is sufficient) |
-| Target | x86_64. Tested on a virtual machine built with `mkqnximage --type=vbox`, VirtualBox 7.2, Windows 11 host |
+| Target | QNX OS 8.0 virtual machine, x86_64, built with QNX's own image tool `mkqnximage`. No physical hardware is needed. Tested with `mkqnximage --type=vbox` (VirtualBox 7.2, Windows 11 host). `mkqnximage --type=qemu` builds the same system for QEMU on a Linux host; that image has not been run here |
 | Toolchain | `qcc -Vgcc_ntox86_64` (GCC 12.2.0), C11, `-Wall -Wextra -Werror`, no third-party C code |
 | Build | Target: `node scripts/build-target.mjs` (drives `target/Makefile`; sets up the SDP environment itself, `qnxsdp-env` need not be sourced). Host: `npm run build` |
 | Run | `faultline deploy` installs to `/data/faultline/bin` and starts `supervisor` (demo system) and `faultd` (agent, TCP port 7070) as root. Everything else runs on the host through the `faultline` CLI |
-| Not tested | QEMU images (`mkqnximage --type=qemu`), aarch64 (`node scripts/build-target.mjs --arch aarch64le`), physical hardware. The tools only need the target's address, but none of these has been run |
+| Not tested | aarch64 (`node scripts/build-target.mjs --arch aarch64le`), physical hardware. The tools only need the target's address, but neither has been run |
+
+FaultLine was developed and measured entirely on a virtual target. The VM runs the real QNX 8.0 kernel and the real target binaries: faults are injected into live QNX processes, and recovery is timed on the guest's own `CLOCK_MONOTONIC`. Nothing here is simulated, except the dashboard's `--simulate` development mode, which is labelled as such.
 
 [docs/STATUS.md](docs/STATUS.md) lists every recorded run with its result.
 
