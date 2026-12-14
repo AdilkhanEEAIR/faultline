@@ -68,7 +68,7 @@ steps:
   assert.equal(scenario.name, 'kill-sensor');
   assert.equal(scenario.baseline_ms, 1000);
   assert.deepEqual(scenario.steps, [
-    { fault: 'kill', target: 'sensor_drv', expect: { recovered_within_ms: 40, missed_deadlines_max: 3 } },
+    { fault: { kind: 'kill', target: 'sensor_drv' }, expect: { recovered_within_ms: 40, missed_deadlines_max: 3 } },
   ]);
 });
 
@@ -87,4 +87,31 @@ test('scenario: rejects unknown faults, unknown targets and dangling expectation
   bad('system: x\nsteps:\n  - fault: kill\n    target: nobody', /not a component/);
   bad('system: x\nsteps:\n  - expect: { recovered_within_ms: 5 }', /must follow a fault step/);
   bad('system: x\nsteps: []', /non-empty list/);
+});
+
+test('scenario: parses the parameters of every fault kind', () => {
+  const system = parseSystemMap(SYSTEM, 'demo.system.yaml');
+  const scenario = parseScenario(
+    `
+system: x
+steps:
+  - { fault: hang, target: sensor_drv, duration_ms: 200 }
+  - { fault: cpu-starve, priority: 33, duration_ms: 50 }
+  - { fault: slow-reply, target: sensor_drv, delay_ms: 20, count: 10 }
+`,
+    'a.yaml',
+    system,
+  );
+  assert.deepEqual(scenario.steps.map((s) => s.fault), [
+    { kind: 'hang', target: 'sensor_drv', duration_ms: 200 },
+    { kind: 'cpu-starve', target: 'cpu', priority: 33, duration_ms: 50 },
+    { kind: 'slow-reply', target: 'sensor_drv', delay_ms: 20, count: 10 },
+  ]);
+  const bad = (yaml: string, pattern: RegExp): void => {
+    assert.throws(() => parseScenario(yaml, 'a.yaml', system), (err: unknown) => err instanceof ConfigError && pattern.test(err.message));
+  };
+  bad('system: x\nsteps:\n  - { fault: cpu-starve, priority: 40, duration_ms: 50 }', /priority: expected an integer in 1\.\.39/);
+  bad('system: x\nsteps:\n  - { fault: cpu-starve, priority: 33, duration_ms: 500 }', /duration_ms: expected an integer in 1\.\.200/);
+  bad('system: x\nsteps:\n  - { fault: hang, target: sensor_drv }', /duration_ms/);
+  bad('system: x\nsteps:\n  - { fault: slow-reply, target: controller, delay_ms: 5, count: 5 }', /path probe/);
 });

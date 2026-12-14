@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { buildCampaign, campaignPlan, runCampaign } from '../src/campaign.ts';
+import { parseSystemMap } from '../src/config.ts';
+import { LiveSession, type LiveEvent } from '../src/live.ts';
+import { campaignToHtml } from '../src/report.ts';
+import { SimAgent } from '../src/sim.ts';
+
+const SYSTEM = parseSystemMap(
+  `
+name: demo
+components:
+  - name: sensor_drv
+    probe: { type: path, path: /dev/faultline/sensor }
+    budget_ms: 100
+  - name: actuator_drv
+    probe: { type: path, path: /dev/faultline/actuator }
+    budget_ms: 100
+  - name: controller
+    probe: { type: process }
+    budget_ms: 100
+    depends_on: [sensor_drv, actuator_drv]
+    deadline: { period_ms: 10, max_missed: 10 }
+`,
+  'demo.system.yaml',
+);
+
+test('campaign plan: kill every component, then hang every component', () => {
+  assert.deepEqual(campaignPlan(SYSTEM, 150).map((f) => `${f.kind} ${f.target}`), [
+    'kill sensor_drv', 'kill actuator_drv', 'kill controller',
+    'hang sensor_drv', 'hang actuator_drv', 'hang controller',
+  ]);
+  assert.equal(campaignPlan(SYSTEM, 0).length, 3);
+});
+
+test('live session against the simulator: a kill is measured, logged and reported', async () => {
+  const agent = new SimAgent();
+  const session = new LiveSession(agent, SYSTEM, { mode: 'simulator', poll_ms: 20, settle_ms: 60 });
+  const events: LiveEvent[] = [];
+  session.subscribe((ev) => events.push(ev));
+  try {
+    await session.start();
+    assert.deepEqual(session.snapshot().components.map((c) => [c.name, c.healthy]), [
+      ['sensor_drv', true], ['actuator_drv', true], ['controller', true],
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 150)); // some baseline history
+
+    const result = await session.inject(session.parseRequest({ kind: 'kill', target: 'sensor_drv' }));
+    assert.equal(result.recovered, true);
+    assert.ok(result.recovery_ms !== null && result.recovery_ms > 5 && result.recovery_ms < 100);
+    assert.notEqual(result.new_pid, result.pid);
+    assert.ok(result.deadline !== null && result.deadline.missed >= 1, 'the outage costs the loop at least one period');
+
+    const snap = session.snapshot();
+    assert.equal(snap.busy, null);
+    assert.equal(snap.results.length, 1);
+    assert.equal(snap.components.find((c) => c.name === 'sensor_drv')?.last_recovery_ms, result.recovery_ms);
+    assert.deepEqual(snap.markers.map((m) => m.kind), ['fault', 'recovered']);
+    assert.ok(snap.samples.length > 5);
+    // The UI saw the component go down and come back.
+    const statuses = events
+      .filter((e) => e.type === 'components')
+      .map((e) => e.components.find((c) => c.name === 'sensor_drv')?.status);
+    assert.ok(statuses.includes('faulted'));
+    assert.equal(statuses.at(-1), 'healthy');
+
+    assert.throws(() => session.parseRequest({ kind: 'kill', target: 'nobody' }), /not a component/);
+    assert.throws(() => session.parseRequest({ kind: 'cpu-starve', priority: 99, duration_ms: 10 }), /priority/);
+  } finally {
+    session.stop();
+    agent.close();
+  }
+});
+
+test('campaign against the simulator: matrix, blocked clients and summary', async () => {
+  const agent = new SimAgent();
+  try {
+    const campaign = await runCampaign(agent, SYSTEM, { hang_ms: 60, baseline_ms: 40, settle_ms: 30, pause_ms: 10 });
+    assert.equal(campaign.rows.length, 6);
+    assert.deepEqual(campaign.components, ['sensor_drv', 'actuator_drv', 'controller']);
+    assert.equal(campaign.summary.faults, 6);
+    assert.equal(campaign.summary.recovered, 6);
+
+    // Hanging a driver leaves its client, the control loop, blocked on it.
+    const hangSensor = campaign.rows.find((r) => r.label.startsWith('hang sensor_drv'));
+    assert.ok(hangSensor);
+    assert.equal(hangSensor.cells.find((c) => c.component === 'sensor_drv')?.self, true);
+    assert.notEqual(hangSensor.cells.find((c) => c.component === 'controller')?.impact, 'none');
+    assert.equal(hangSensor.cells.find((c) => c.component === 'actuator_drv')?.impact, 'none');
+
+    // The matrix can be rebuilt from the stored run, and renders stand-alone.
+    assert.deepEqual(buildCampaign(SYSTEM, campaign.run).rows, campaign.rows);
+    const html = campaignToHtml(campaign);
+    assert.match(html, /Faulted component &times; affected component/);
+    assert.doesNotMatch(html, /<script|<link|src=|https?:\/\//);
+  } finally {
+    agent.close();
+  }
+});
