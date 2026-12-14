@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-14 (Stages 0, 1 and 2 verified on the target; Stage 3 next).
+Last updated: 2026-12-14 (Stages 0-3 verified on the target: first submittable state; Stage 4 next).
 
 ## Read this first: timer precision of the test VM
 
@@ -55,6 +55,11 @@ virtualized; numbers are not hard real-time figures.
 | 2 | `faultd` answers `HELLO`, `PING`, `WATCH`, `LIST`, `STATS` over TCP from the Windows host | pass |
 | 2 | `FAULT kill sensor_drv` from a raw TCP client returns the fault event, the unhealthy probe, the healthy probe and a measured recovery time | pass (recorded session in [PROTOCOL.md](PROTOCOL.md)) |
 | 2 | probes are driven by process-manager pulses (`death`, `create`, `pathspace`), with polling only as a safety net | pass |
+| 3 | `faultline deploy --target <ip>` builds with `qcc`, copies over SSH, starts the demo system and the agent | pass |
+| 3 | `faultline doctor --target <ip>` checks Node, toolchain, SSH, agent, control-loop status and timer precision | pass (warns about this VM's timers, as it should) |
+| 3 | `faultline run examples/kill-sensor.scenario.yaml --target <ip>` prints PASS/FAIL with real numbers and writes JSON, HTML and JUnit reports | pass |
+| 3 | exit codes: 0 (budgets met), 1 (scenario with a 1 ms budget), 2 (agent unreachable) | pass, all three observed |
+| 3 | host quality gates: `npm run typecheck`, `npm run lint`, `npm test` (11 tests) | pass |
 
 ### Stage 0 evidence
 
@@ -116,9 +121,36 @@ cycle (`EBADF` on the dead connection), reopened the device and carried on with
 the new driver instance (its sequence numbers restart from zero). The
 `missed` counter also contains the VM's baseline misses described above.
 
+### Stage 3 evidence
+
+```
+$ npx faultline doctor --target <ip>
+[ ok ] Node.js: 24.22.3
+[ ok ] QNX toolchain: QNX SDP found, qcc GCC 12.2.0, variant gcc_ntox86_64
+[ ok ] Target over SSH: QNX 8.0.0
+[ ok ] Agent: faultd 0.1.0, protocol 1, QNX 8.0.0 (x86pc)
+[ ok ] Control loop status: 436 cycles, period 10 ms
+[warn] Target timer precision: 10 ms timer pulses arrive p50 89760 us / p99 99651 us / max 109234 us late; 190 of 200 more than one period late. Expect baseline deadline misses and inflated recovery times (typical for a virtual machine).
+
+Ready.
+
+$ npx faultline run examples/kill-sensor.scenario.yaml --target <ip>
+FaultLine 0.1.0: scenario "kill-sensor" on system "demo"
+step 1/1: kill sensor_drv
+  inject kill -> sensor_drv
+  PASS  recovered_within_ms: sensor_drv healthy again 21.678 ms after the fault (budget 100 ms)
+  PASS  missed_deadlines_max: 4 missed in 525.158 ms, 2.1 expected from the baseline (4 in 995.275 ms): 2 attributed to the fault (max 10)
+  ...
+Result: PASS (1/1 steps met their budgets) on QNX 8.0.0
+```
+
+Recovery times of a killed driver observed so far on this VM: 5 ms to 61 ms
+(the spread is the VM, see the top of this file). The demo budgets are 100 ms
+for that reason.
+
 ## In progress
 
-- Stage 3 - host CLI (`doctor`, `deploy`, `run`), reports, exit codes, unit tests.
+- Nothing; Stage 4 (dashboard) is next.
 
 ## Blocked
 
@@ -126,11 +158,11 @@ the new driver instance (its sequence numbers restart from zero). The
 
 ## Next step
 
-- TypeScript workspace under `host/`: protocol client, scenario runner with
-  baseline-aware verdicts, JSON / HTML / JUnit reports, then
-  `faultline run examples/kill-sensor.scenario.yaml --target <ip>`.
-- Later stages to keep in mind: a heartbeat probe for the controller (a stopped
-  process still "exists"), and very short bounded bursts for `cpu-starve`.
+- Stage 4: `faultline serve` (HTTP + WebSocket), React dashboard with topology,
+  live states, Kill button, event log, timeline, report view, simulator mode.
+- Then Stage 5 (`hang`, `cpu-starve`, `slow-reply`; a heartbeat probe for the
+  controller, because a stopped process still "exists"; very short bounded
+  bursts for `cpu-starve` on this VM), Stage 6 (campaign) and Stage 7 (docs).
 
 ## Findings about this install
 

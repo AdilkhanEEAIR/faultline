@@ -259,7 +259,9 @@ async function run(args: Args): Promise<number> {
     `\nResult: ${result.verdict} (${result.summary.passed}/${result.summary.steps} steps met their budgets) ` +
       `on ${result.target.os} ${result.target.release}`,
   );
-  console.log(`Reports: ${base}.json  ${base}.html  ${base}.junit.xml`);
+  // Forward slashes on every host, so the line can be pasted into docs and CI logs.
+  const shown = base.split(path.sep).join('/');
+  console.log(`Reports: ${shown}.json  ${shown}.html  ${shown}.junit.xml`);
   return result.verdict === 'PASS' ? 0 : 1;
 }
 
