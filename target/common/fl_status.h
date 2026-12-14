@@ -28,6 +28,7 @@ struct fl_ctrl_status {
     int32_t  pid;
     int32_t  last_errno;       /* errno of the most recent failed cycle, 0 if none */
     uint64_t start_ns;         /* monotonic time of the first period */
+    uint64_t period_ns;        /* length of one control period */
     uint64_t cycles;           /* cycles executed */
     uint64_t missed;           /* periods without a cycle completed in time */
     uint64_t io_errors;        /* cycles in which sensor or actuator I/O failed */

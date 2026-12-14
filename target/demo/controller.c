@@ -143,6 +143,7 @@ static void publish(struct fl_ctrl_status *shared, const struct fl_ctrl_status *
     shared->pid = local->pid;
     shared->last_errno = local->last_errno;
     shared->start_ns = local->start_ns;
+    shared->period_ns = local->period_ns;
     shared->cycles = local->cycles;
     shared->missed = local->missed;
     shared->io_errors = local->io_errors;
@@ -183,6 +184,7 @@ int main(void)
     memset(&st, 0, sizeof(st));
     st.generation = shared->magic == FL_STATUS_MAGIC ? shared->generation + 1 : 1;
     st.pid = (int32_t)getpid();
+    st.period_ns = FL_PERIOD_NS;
 
     /* The timer pulse arrives on a private channel through a connection to self. */
     int chid = ChannelCreate(_NTO_CHF_PRIVATE);

@@ -17,7 +17,16 @@
  * starved by the components it is recovering. */
 #define FL_PRIO_DRIVER     20
 #define FL_PRIO_CONTROLLER 30
+/* The agent observes above the system under test, so load in that system does
+ * not delay its timestamps, but below the supervisor, so observing a recovery
+ * never delays the recovery itself. */
+#define FL_PRIO_AGENT      35
 #define FL_PRIO_SUPERVISOR 40
+
+/* TCP port and protocol revision of the faultd agent. */
+#define FL_AGENT_PORT       7070
+#define FL_AGENT_VERSION    "0.1.0"
+#define FL_PROTOCOL_VERSION 1
 
 /* Control loop period: 100 Hz. */
 #define FL_PERIOD_NS UINT64_C(10000000)
