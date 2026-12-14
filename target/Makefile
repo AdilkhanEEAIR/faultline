@@ -17,7 +17,10 @@ CC      := qcc -V$(QCC_VARIANT)
 CFLAGS  := -std=c11 -D_QNX_SOURCE -O2 -g -Wall -Wextra -Werror -Icommon
 LDFLAGS :=
 
-PROGRAMS := hello
+COMMON_HDRS := common/fl_common.h common/fl_status.h
+STATUS_SRC  := common/fl_status.c
+
+PROGRAMS := hello sensor_drv actuator_drv controller supervisor flstat
 
 BINS := $(addprefix $(OUT)/,$(PROGRAMS))
 
@@ -25,4 +28,19 @@ BINS := $(addprefix $(OUT)/,$(PROGRAMS))
 all: $(BINS)
 
 $(OUT)/hello: hello/hello.c
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ hello/hello.c $(LDFLAGS)
+
+$(OUT)/sensor_drv: demo/sensor_drv.c $(COMMON_HDRS)
+	$(CC) $(CFLAGS) -o $@ demo/sensor_drv.c $(LDFLAGS)
+
+$(OUT)/actuator_drv: demo/actuator_drv.c $(COMMON_HDRS)
+	$(CC) $(CFLAGS) -o $@ demo/actuator_drv.c $(LDFLAGS)
+
+$(OUT)/controller: demo/controller.c $(STATUS_SRC) $(COMMON_HDRS)
+	$(CC) $(CFLAGS) -o $@ demo/controller.c $(STATUS_SRC) $(LDFLAGS)
+
+$(OUT)/supervisor: demo/supervisor.c $(STATUS_SRC) $(COMMON_HDRS)
+	$(CC) $(CFLAGS) -o $@ demo/supervisor.c $(STATUS_SRC) $(LDFLAGS)
+
+$(OUT)/flstat: tools/flstat.c $(STATUS_SRC) $(COMMON_HDRS)
+	$(CC) $(CFLAGS) -o $@ tools/flstat.c $(STATUS_SRC) $(LDFLAGS)
