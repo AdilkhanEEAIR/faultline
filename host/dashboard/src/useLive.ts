@@ -78,6 +78,16 @@ export function useLive(): Live {
       };
     };
     connect();
+    // The first paint does not wait for the socket: the same snapshot is
+    // available over plain HTTP.
+    fetch('/api/snapshot')
+      .then((res) => (res.ok ? (res.json() as Promise<LiveSnapshot>) : null))
+      .then((snapshot) => {
+        if (snapshot !== null && !stopped) {
+          setState((prev) => prev ?? snapshot);
+        }
+      })
+      .catch(() => undefined);
     return () => {
       stopped = true;
       clearTimeout(retry);

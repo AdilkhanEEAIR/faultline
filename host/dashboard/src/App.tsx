@@ -12,9 +12,24 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'report', label: 'Report' },
 ];
 
+/** The tab lives in the URL hash, so that a view can be linked and reloaded. */
+function tabFromHash(): Tab {
+  const id = window.location.hash.slice(1);
+  return TABS.some((t) => t.id === id) ? (id as Tab) : 'live';
+}
+
 export function App() {
   const live = useLive();
-  const [tab, setTab] = useState<Tab>('live');
+  const [tab, setTabState] = useState<Tab>(tabFromHash);
+  const setTab = (next: Tab): void => {
+    window.location.hash = next === 'live' ? '' : next;
+    setTabState(next);
+  };
+  useEffect(() => {
+    const onHash = (): void => setTabState(tabFromHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
   const { state, error, clearError } = live;
 
   useEffect(() => {

@@ -65,7 +65,13 @@ export function Timeline({ samples, markers, periodMs }: Props) {
           <g key={`${m.t_ms}-${i}`} className={`marker ${m.kind}`}>
             <line x1={x(m.t_ms)} x2={x(m.t_ms)} y1={PAD.top - 6} y2={PAD.top + plotH} />
             {m.kind !== 'end' && (
-              <text x={x(m.t_ms) + (m.kind === 'fault' ? -5 : 5)} y={m.kind === 'fault' ? PAD.top - 12 : PAD.top + 2} textAnchor={m.kind === 'fault' ? 'end' : 'start'}>
+              // Fault labels sit left of their line, recovery labels right of
+              // it, unless that would run out of the plot.
+              <text
+                x={x(m.t_ms) + (m.kind === 'fault' || x(m.t_ms) > W - 260 ? -5 : 5)}
+                y={m.kind === 'fault' ? PAD.top - 12 : PAD.top + 3}
+                textAnchor={m.kind === 'fault' || x(m.t_ms) > W - 260 ? 'end' : 'start'}
+              >
                 {m.label}
               </text>
             )}
