@@ -1,0 +1,27 @@
+# Build output: compiled QNX binaries are never committed
+target/build/
+*.o
+
+# Node
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Generated reports
+reports/
+
+# Local machine state: target address, SSH host keys, environment files
+.faultline/
+.env
+.env.*
+
+# Private working notes of the maintainer (contain machine-specific details)
+CLAUDE.md
+.claude/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
