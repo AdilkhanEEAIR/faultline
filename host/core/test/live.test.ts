@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildCampaign, campaignPlan, runCampaign } from '../src/campaign.ts';
+import { buildCampaign, campaignActions, campaignPlan, runCampaign } from '../src/campaign.ts';
 import { parseSystemMap } from '../src/config.ts';
 import { LiveSession, type LiveEvent } from '../src/live.ts';
 import { campaignToHtml } from '../src/report.ts';
@@ -93,6 +93,55 @@ test('campaign against the simulator: matrix, blocked clients and summary', asyn
     const html = campaignToHtml(campaign);
     assert.match(html, /Faulted component &times; affected component/);
     assert.doesNotMatch(html, /<script|<link|src=|https?:\/\//);
+  } finally {
+    agent.close();
+  }
+});
+
+test('campaign: every failed row has a cell that says what was violated', async () => {
+  // Same system, but the loop may lose only 2 periods per fault: a 60 ms hang
+  // of anything the 10 ms loop needs, or of the loop itself, now fails.
+  const strict = parseSystemMap(
+    `
+name: strict
+components:
+  - name: sensor_drv
+    probe: { type: path, path: /dev/faultline/sensor }
+    budget_ms: 100
+  - name: controller
+    probe: { type: process }
+    budget_ms: 100
+    depends_on: [sensor_drv]
+    deadline: { period_ms: 10, max_missed: 2 }
+`,
+    'strict.system.yaml',
+  );
+  const agent = new SimAgent();
+  try {
+    const campaign = await runCampaign(agent, strict, { hang_ms: 60, baseline_ms: 40, settle_ms: 30, pause_ms: 10 });
+    assert.equal(campaignActions(campaign), 'killed and then hung for 60 ms');
+
+    // The loop is the faulted component: its own cell carries the violation.
+    const hangLoop = campaign.rows.find((r) => r.label.startsWith('hang controller'));
+    assert.ok(hangLoop);
+    assert.equal(hangLoop.verdict, 'FAIL');
+    const own = hangLoop.cells.find((c) => c.component === 'controller');
+    assert.ok(own?.self);
+    assert.equal(own.impact, 'major');
+    assert.match(own.label, /^\d+\.\d ms, \d+ missed \(limit 2\)$/);
+    assert.match(own.detail, /answered again .* deadline misses attributed to the fault \(limit 2\)/);
+
+    // The loop is a bystander: the same wording, in its cell of that row.
+    const hangDriver = campaign.rows.find((r) => r.label.startsWith('hang sensor_drv'));
+    assert.match(hangDriver?.cells.find((c) => c.component === 'controller')?.label ?? '', /^\d+ missed \(limit 2\)$/);
+
+    for (const row of campaign.rows) {
+      const explained = row.cells.some((c) => c.impact === 'major' || c.impact === 'down');
+      assert.equal(explained, row.verdict === 'FAIL', `row "${row.label}" (${row.verdict}) and its cells disagree`);
+    }
+    const html = campaignToHtml(campaign);
+    assert.match(html, /Every component was killed and then hung for 60 ms in turn/);
+    assert.match(html, /class="heat i-major self"[^>]*>\d+\.\d ms, \d+ missed \(limit 2\)</);
   } finally {
     agent.close();
   }

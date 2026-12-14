@@ -1,6 +1,6 @@
 // Report writers: JSON (machine-readable, complete), JUnit XML (CI systems)
 // and a self-contained HTML page (humans).
-import type { CampaignResult } from './campaign.ts';
+import { campaignActions, type CampaignResult } from './campaign.ts';
 import { faultLabel, type RunResult, type StepResult } from './runner.ts';
 
 export function toJson(run: RunResult): string {
@@ -265,8 +265,9 @@ export function campaignToHtml(campaign: CampaignResult): string {
   </div>
   <section class="card">
     <header><div><span class="step-no">Blast radius</span><h2>Faulted component &times; affected component</h2></div></header>
+    <p class="muted">Every component was ${xml(campaignActions(campaign))} in turn. A row fails when a cell exceeds a limit; that cell says which one.</p>
     <table class="matrix"><thead><tr><th>Fault</th>${head}</tr></thead><tbody>${rows}</tbody></table>
-    <p class="muted legend"><span class="heat i-none">no effect / within budget</span> <span class="heat i-minor">disturbed within limits</span> <span class="heat i-major">limit exceeded</span> <span class="heat i-down">unhealthy</span> &middot; outlined cells are the faulted component itself (recovery time)</p>
+    <p class="muted legend"><span class="heat i-none">no effect / within budget</span> <span class="heat i-minor">disturbed within limits</span> <span class="heat i-major">limit exceeded</span> <span class="heat i-down">unhealthy</span> &middot; outlined cells are the faulted component itself, with its recovery time against its budget</p>
   </section>
   ${run.steps.map(stepHtml).join('\n')}`;
   return page(run.scenario, run.verdict, body, run);

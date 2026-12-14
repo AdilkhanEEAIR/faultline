@@ -82,57 +82,80 @@ export function campaignPlan(system: SystemMap, hangMs = 200): FaultRequest[] {
   return [...kills, ...hangs];
 }
 
+const IMPACT_ORDER: Impact[] = ['none', 'minor', 'major', 'down'];
+const worse = (a: Impact, b: Impact): Impact => (IMPACT_ORDER.indexOf(b) > IMPACT_ORDER.indexOf(a) ? b : a);
+
+/**
+ * One row of the matrix. Every failed check of the step is explained by a
+ * cell: the recovery check by the faulted component's own cell, the deadline
+ * check by the control loop's cell, whether the loop is a bystander or the
+ * faulted component itself.
+ */
 function cellsFor(system: SystemMap, step: StepResult): CampaignCell[] {
   const loop = system.components.find((c) => c.deadline !== undefined);
+  const recovery = step.checks.find((k) => k.name === 'recovered_within_ms');
+  const deadline = step.checks.find((k) => k.name === 'missed_deadlines_max');
+
+  /** What the fault cost the control loop, for the loop's cell only. */
+  const missed = (name: string): { impact: Impact; label: string; detail: string } | null => {
+    if (name !== loop?.name || deadline === undefined || deadline.actual === null || deadline.actual === 0) {
+      return null;
+    }
+    return {
+      impact: deadline.pass ? 'minor' : 'major',
+      label: deadline.pass ? `${deadline.actual} missed` : `${deadline.actual} missed (limit ${deadline.limit})`,
+      detail: `${deadline.actual} deadline misses attributed to the fault (limit ${deadline.limit})`,
+    };
+  };
+
   return system.components.map((c): CampaignCell => {
+    const lost = missed(c.name);
+
     if (c.name === step.target) {
-      const check = step.checks.find((k) => k.name === 'recovered_within_ms');
       if (step.recovery_ms === null) {
-        return { component: c.name, self: true, impact: 'down', label: 'not recovered', detail: check?.detail ?? 'did not recover' };
+        return { component: c.name, self: true, impact: 'down', label: 'not recovered', detail: recovery?.detail ?? 'did not recover' };
       }
+      const late = recovery?.pass === false;
+      const time = late ? `${step.recovery_ms.toFixed(1)} ms (budget ${recovery.limit} ms)` : `${step.recovery_ms.toFixed(1)} ms`;
       return {
         component: c.name,
         self: true,
-        impact: check?.pass === false ? 'major' : 'none',
-        label: `${step.recovery_ms.toFixed(1)} ms`,
-        detail: check?.detail ?? '',
+        impact: worse(late ? 'major' : 'none', lost?.impact ?? 'none'),
+        label: lost === null ? time : `${time}, ${lost.label}`,
+        detail: [recovery?.detail, lost?.detail].filter((d) => d !== undefined && d !== '').join('; '),
       };
     }
 
     const notes: string[] = [];
     let impact: Impact = 'none';
-    const raise = (to: Impact): void => {
-      const order: Impact[] = ['none', 'minor', 'major', 'down'];
-      if (order.indexOf(to) > order.indexOf(impact)) {
-        impact = to;
-      }
-    };
     if (step.disturbed.includes(c.name)) {
-      raise('down');
+      impact = worse(impact, 'down');
       notes.push('became unhealthy');
     }
     if (step.blocked.includes(c.name)) {
-      raise('minor');
+      impact = worse(impact, 'minor');
       notes.push(`blocked on ${step.target}`);
     }
-    let label = '';
-    if (c.name === loop?.name && step.deadline !== null && step.deadline.excess > 0) {
-      const max = loop.deadline?.max_missed ?? 0;
-      raise(step.deadline.excess > max ? 'major' : 'minor');
-      label = `${step.deadline.excess} missed`;
-      notes.push(`${step.deadline.excess} deadline misses attributed to the fault (limit ${max})`);
-    }
-    if (label === '') {
-      label = impact === 'none' ? 'ok' : impact === 'down' ? 'unhealthy' : 'blocked';
+    if (lost !== null) {
+      impact = worse(impact, lost.impact);
+      notes.push(lost.detail);
     }
     return {
       component: c.name,
       self: false,
       impact,
-      label,
+      label: lost?.label ?? (impact === 'none' ? 'ok' : impact === 'down' ? 'unhealthy' : 'blocked'),
       detail: notes.length === 0 ? 'not affected' : notes.join('; '),
     };
   });
+}
+
+/** What a campaign did, from its own rows: "killed and then hung for 500 ms". */
+export function campaignActions(campaign: Pick<CampaignResult, 'rows'>): string {
+  const hangs = [...new Set(campaign.rows.filter((r) => r.fault.kind === 'hang').map((r) => r.fault.duration_ms))];
+  const killed = campaign.rows.some((r) => r.fault.kind === 'kill');
+  const hung = hangs.length === 0 ? '' : `hung for ${hangs.join(' / ')} ms`;
+  return [killed ? 'killed' : '', hung].filter((part) => part !== '').join(' and then ');
 }
 
 export function buildCampaign(system: SystemMap, run: RunResult): CampaignResult {
