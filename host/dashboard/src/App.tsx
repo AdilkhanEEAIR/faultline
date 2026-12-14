@@ -100,14 +100,14 @@ export function App() {
               <button
                 className="btn"
                 disabled={busy}
-                title="Busy threads on every CPU for 50 ms at priority 33: above the control loop, below the agent and the supervisor"
-                onClick={() => live.inject({ kind: 'cpu-starve', target: 'cpu', priority: 33, duration_ms: 50 })}
+                title="Busy threads on every CPU for 200 ms at priority 33: above the control loop, below the agent and the supervisor"
+                onClick={() => live.inject({ kind: 'cpu-starve', target: 'cpu', priority: 33, duration_ms: 200 })}
               >
-                Starve CPU 50 ms
+                Starve CPU 200 ms
               </button>
             </div>
             <div className="topo-wrap">
-              <Topology components={state.components} busy={busy} onInject={live.inject} />
+              <Topology components={state.components} periodMs={state.period_ms} busy={busy} onInject={live.inject} />
             </div>
           </section>
 

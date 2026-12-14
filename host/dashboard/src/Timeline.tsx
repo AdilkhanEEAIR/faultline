@@ -4,7 +4,7 @@ import type { LiveMarker, LiveSample } from '@faultline/core';
 
 const W = 1200;
 const H = 250;
-const PAD = { left: 52, right: 16, top: 30, bottom: 26 };
+const PAD = { left: 52, right: 16, top: 46, bottom: 26 };
 const WINDOW_MS = 60_000;
 
 interface Props {
@@ -34,8 +34,11 @@ export function Timeline({ samples, markers, periodMs, hasLoop }: Props) {
   const plotH = H - PAD.top - PAD.bottom;
   const x = (t: number): number => PAD.left + ((t - t0) / WINDOW_MS) * plotW;
 
-  // Latency axis: at least one period, so that a healthy loop sits low.
-  const latMax = Math.max((periodMs ?? 10) * 1000, ...visible.map((s) => s.latency_us)) * 1.1;
+  // Latency axis: fitted to what was observed, but never tighter than a
+  // quarter of the period, so that a healthy loop still sits low.
+  const periodUs = (periodMs ?? 10) * 1000;
+  const latMax = Math.max(periodUs / 4, ...visible.map((s) => s.latency_us)) * 1.2;
+  const deadlineOnScale = periodMs !== null && periodUs <= latMax;
   const yLat = (us: number): number => PAD.top + plotH - (us / latMax) * plotH;
   const missMax = Math.max(5, ...visible.map((s) => s.missed));
   const barH = (n: number): number => (n / missMax) * plotH;
@@ -61,8 +64,8 @@ export function Timeline({ samples, markers, periodMs, hasLoop }: Props) {
             {s === 0 ? 'now' : `-${s} s`}
           </text>
         ))}
-        {periodMs !== null && (
-          <line x1={PAD.left} x2={W - PAD.right} y1={yLat(periodMs * 1000)} y2={yLat(periodMs * 1000)} className="deadline" />
+        {deadlineOnScale && (
+          <line x1={PAD.left} x2={W - PAD.right} y1={yLat(periodUs)} y2={yLat(periodUs)} className="deadline" />
         )}
         {visible.map((s) =>
           s.missed > 0 ? (
@@ -70,27 +73,32 @@ export function Timeline({ samples, markers, periodMs, hasLoop }: Props) {
           ) : null,
         )}
         <path d={line} className="latency" />
-        {shownMarkers.map((m, i) => (
-          <g key={`${m.t_ms}-${i}`} className={`marker ${m.kind}`}>
-            <line x1={x(m.t_ms)} x2={x(m.t_ms)} y1={PAD.top - 6} y2={PAD.top + plotH} />
-            {m.kind !== 'end' && (
-              // Fault labels sit left of their line, recovery labels right of
-              // it, unless that would run out of the plot.
-              <text
-                x={x(m.t_ms) + (m.kind === 'fault' || x(m.t_ms) > W - 260 ? -5 : 5)}
-                y={m.kind === 'fault' ? PAD.top - 12 : PAD.top + 3}
-                textAnchor={m.kind === 'fault' || x(m.t_ms) > W - 260 ? 'end' : 'start'}
-              >
-                {m.label}
-              </text>
-            )}
-          </g>
-        ))}
+        {shownMarkers.map((m, i) => {
+          // Labels of the same kind alternate between two rows, so that two
+          // faults close together stay readable. Fault labels sit above the
+          // plot, recovery labels just inside it; both left of their line.
+          const row = shownMarkers.slice(0, i).filter((o) => o.kind === m.kind).length % 2;
+          const y = m.kind === 'fault' ? 14 + row * 14 : PAD.top + 12 + row * 14;
+          return (
+            <g key={`${m.t_ms}-${i}`} className={`marker ${m.kind}`}>
+              <line x1={x(m.t_ms)} x2={x(m.t_ms)} y1={PAD.top - 6} y2={PAD.top + plotH} />
+              {m.kind !== 'end' && (
+                <text x={x(m.t_ms) - 5} y={y} textAnchor="end">
+                  {m.label}
+                </text>
+              )}
+            </g>
+          );
+        })}
       </svg>
       <div className="legend">
         <span><i className="sw latency" /> cycle latency (period start &rarr; cycle done)</span>
         <span><i className="sw miss" /> deadline misses per sample &middot; <b>{totalMissed}</b> in the last minute</span>
-        {periodMs !== null && <span><i className="sw deadline" /> deadline ({periodMs} ms period)</span>}
+        {periodMs !== null && (
+          <span>
+            <i className="sw deadline" /> deadline: {periodMs} ms period{deadlineOnScale ? '' : ' (above this scale)'}
+          </span>
+        )}
         <span><i className="sw fault" /> fault &nbsp; <i className="sw recovered" /> recovered</span>
       </div>
     </div>

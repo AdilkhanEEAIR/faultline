@@ -99,11 +99,13 @@ function layout(components: LiveComponent[]): { nodes: Placed[]; width: number; 
 
 interface Props {
   components: LiveComponent[];
+  /** Period of the control loop, as reported by the target. */
+  periodMs: number | null;
   busy: boolean;
   onInject: (fault: FaultRequest) => void;
 }
 
-export function Topology({ components, busy, onInject }: Props) {
+export function Topology({ components, periodMs, busy, onInject }: Props) {
   const shown = useHeldStatus(components);
   const { nodes, width, height } = useMemo(() => layout(components), [components]);
   const position = new Map(nodes.map((n) => [n.component.name, n]));
@@ -149,7 +151,7 @@ export function Topology({ components, busy, onInject }: Props) {
               <span className="node-status">{STATUS_TEXT[status]}</span>
             </div>
             <div className="node-meta">
-              {c.probe.type === 'path' ? <>resource manager &middot; <code>{c.probe.path}</code></> : <>process{c.control_loop ? ' · control loop' : ''}</>}
+              {c.probe.type === 'path' ? <>resource manager &middot; <code>{c.probe.path}</code></> : <>process{c.control_loop ? `, control loop${periodMs === null ? '' : ` (${periodMs} ms period)`}` : ''}</>}
             </div>
             <div className="node-meta">
               pid <code>{c.pid || '—'}</code> &middot; budget <b>{c.budget_ms} ms</b>
@@ -176,7 +178,7 @@ export function Topology({ components, busy, onInject }: Props) {
                   className="btn"
                   disabled={busy}
                   title="Test hook of the demo sensor driver: delay the next replies"
-                  onClick={() => onInject({ kind: 'slow-reply', target: c.name, delay_ms: 20, count: 10 })}
+                  onClick={() => onInject({ kind: 'slow-reply', target: c.name, delay_ms: 150, count: 4 })}
                 >
                   Slow replies
                 </button>
