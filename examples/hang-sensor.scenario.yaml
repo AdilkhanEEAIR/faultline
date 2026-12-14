@@ -9,4 +9,4 @@ steps:
     duration_ms: 200
     expect:
       recovered_within_ms: 100   # release -> answering again
-      missed_deadlines_max: 40   # a 200 ms stall is about 20 periods of 10 ms
+      missed_deadlines_max: 3    # a 200 ms stall is one to two periods of 100 ms

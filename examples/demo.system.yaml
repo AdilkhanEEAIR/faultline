@@ -23,6 +23,9 @@ components:
     probe: { type: process }
     budget_ms: 100
     depends_on: [sensor_drv, actuator_drv]
-    # The 100 Hz control loop: at most this many periods may be lost per fault,
-    # on top of what the idle system already misses (the baseline).
-    deadline: { period_ms: 10, max_missed: 15 }
+    # The control loop. Its period is 100 ms here because that is the shortest
+    # period the test virtual machine keeps without missing deadlines when idle
+    # (measured: see docs/STATUS.md). `faultline deploy` starts the controller
+    # with this period; demo-100hz.system.yaml is the 10 ms variant for hardware.
+    # max_missed: periods that may be lost per fault, on top of the baseline.
+    deadline: { period_ms: 100, max_missed: 2 }

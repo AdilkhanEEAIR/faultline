@@ -1,4 +1,5 @@
-# Make the sensor driver answer its next 10 reads 20 ms late each.
+# Make the sensor driver answer its next 4 reads 150 ms late each: longer than
+# one control period, so every delayed reply costs the loop deadlines.
 # This uses a TEST HOOK of the demo driver (a devctl it implements for this
 # purpose, see target/common/fl_common.h); a driver without the hook rejects it.
 name: slow-sensor
@@ -6,7 +7,7 @@ system: demo.system.yaml
 steps:
   - fault: slow-reply
     target: sensor_drv
-    delay_ms: 20
-    count: 10
+    delay_ms: 150
+    count: 4
     expect:
-      missed_deadlines_max: 30
+      missed_deadlines_max: 8

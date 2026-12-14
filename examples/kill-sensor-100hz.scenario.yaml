@@ -1,0 +1,6 @@
+# kill-sensor for the 10 ms (100 Hz) variant of the demo system.
+name: kill-sensor-100hz
+system: demo-100hz.system.yaml
+steps:
+  - fault: kill
+    target: sensor_drv

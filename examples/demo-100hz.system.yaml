@@ -1,0 +1,26 @@
+# The bundled demo system with its control loop at 10 ms (100 Hz): the variant
+# for real hardware, or for any target whose timers are precise enough
+# (`faultline doctor --system examples/demo-100hz.system.yaml` tells you).
+#
+#   npx faultline deploy --system examples/demo-100hz.system.yaml --target <target-ip>
+#
+# On the virtual machine this project was tested on, a 10 ms loop misses
+# deadlines with no fault injected; demo.system.yaml uses a longer period there.
+name: demo-100hz
+components:
+  - name: sensor_drv
+    process: sensor_drv
+    probe: { type: path, path: /dev/faultline/sensor }
+    budget_ms: 100
+
+  - name: actuator_drv
+    process: actuator_drv
+    probe: { type: path, path: /dev/faultline/actuator }
+    budget_ms: 100
+
+  - name: controller
+    process: controller
+    probe: { type: process }
+    budget_ms: 100
+    depends_on: [sensor_drv, actuator_drv]
+    deadline: { period_ms: 10, max_missed: 15 }

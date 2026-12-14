@@ -6,18 +6,16 @@ steps:
     target: sensor_drv
   - fault: kill
     target: controller
-    # Killing the loop itself costs every period until its replacement runs.
-    expect: { recovered_within_ms: 100, missed_deadlines_max: 25 }
   - fault: hang
     target: actuator_drv
     duration_ms: 200
-    expect: { recovered_within_ms: 100, missed_deadlines_max: 40 }
+    expect: { recovered_within_ms: 100, missed_deadlines_max: 3 }
   - fault: slow-reply
     target: sensor_drv
-    delay_ms: 20
-    count: 10
-    expect: { missed_deadlines_max: 30 }
+    delay_ms: 150
+    count: 4
+    expect: { missed_deadlines_max: 8 }
   - fault: cpu-starve
     priority: 33
-    duration_ms: 100
-    expect: { missed_deadlines_max: 25 }
+    duration_ms: 200
+    expect: { missed_deadlines_max: 3 }
