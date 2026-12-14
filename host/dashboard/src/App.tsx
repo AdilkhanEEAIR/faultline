@@ -124,7 +124,12 @@ export function App() {
               <h2>Control loop timeline</h2>
               <span className="muted small">last 60 s &middot; sampled every 100 ms</span>
             </div>
-            <Timeline samples={state.samples} markers={state.markers} periodMs={state.period_ms} />
+            <Timeline
+              samples={state.samples}
+              markers={state.markers}
+              periodMs={state.period_ms}
+              hasLoop={state.components.some((c) => c.control_loop)}
+            />
           </section>
         </main>
       )}

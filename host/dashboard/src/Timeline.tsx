@@ -11,10 +11,19 @@ interface Props {
   samples: LiveSample[];
   markers: LiveMarker[];
   periodMs: number | null;
+  /** The system map names a control loop (a component with `deadline`). */
+  hasLoop: boolean;
 }
 
-export function Timeline({ samples, markers, periodMs }: Props) {
+export function Timeline({ samples, markers, periodMs, hasLoop }: Props) {
   const last = samples.at(-1);
+  if (!hasLoop) {
+    return (
+      <div className="empty">
+        This system map has no control loop (no component with a <code>deadline</code>), so there are no deadlines to plot.
+      </div>
+    );
+  }
   if (last === undefined) {
     return <div className="empty">Waiting for control-loop statistics from the target&hellip;</div>;
   }
