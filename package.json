@@ -4,6 +4,14 @@
   "private": true,
   "description": "Fault-injection and recovery-verification tool for QNX 8.0 systems",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AdilkhanEEAIR/faultline.git"
+  },
+  "homepage": "https://github.com/AdilkhanEEAIR/faultline#readme",
+  "bugs": {
+    "url": "https://github.com/AdilkhanEEAIR/faultline/issues"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.18"
