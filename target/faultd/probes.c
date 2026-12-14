@@ -11,14 +11,21 @@
  *
  * and re-evaluates the probes the moment one arrives, so the timestamps of
  * "down" and "healthy again" are taken right at the event instead of at the
- * next polling tick. A slow polling pulse remains as a safety net and is what
- * detects components that are alive but stopped answering (hangs).
+ * next polling tick.
  *
- * Two rules keep the event path fast even when probing is slow:
- *   - event pulses carry a higher priority than polling pulses, and pulses are
- *     received in priority order, so an event never waits behind polls;
- *   - the polling timer is one-shot and re-armed after each poll, so polls can
- *     never queue up behind a slow probe.
+ * Polling remains only as a safety net, and three rules keep it out of the
+ * way of the events (measured on the target: with a 5 ms poll of every
+ * component, 17 of 20 failures and 6 of 20 recoveries were noticed by the poll
+ * first, because probing healthy components kept the monitor busy):
+ *   - the poll runs every 100 ms, not every few milliseconds;
+ *   - while any component is down or has a fault pending, the poll looks only
+ *     at those components, so an event never waits behind probes of healthy
+ *     ones;
+ *   - event pulses carry a higher priority than the polling pulse, pulses are
+ *     received in priority order, and the polling timer is one-shot, re-armed
+ *     after each poll, so polls can never queue up.
+ * The one case that needs a short re-check period is a newly created process
+ * whose executable name is not readable yet.
  *
  * All timestamps are CLOCK_MONOTONIC nanoseconds read on the target, so a
  * recovery time never includes network or host latency.
@@ -56,7 +63,9 @@
 #define PRIO_POLL  FL_PRIO_AGENT
 
 /* Pause between two safety-net polls. */
-#define POLL_NS UINT64_C(5000000)
+#define POLL_IDLE_NS UINT64_C(100000000)
+/* Re-check period while a created process cannot be identified by name yet. */
+#define POLL_FAST_NS UINT64_C(5000000)
 /* While a process probe is down, a full /proc scan runs at most this often;
  * in between only recently created processes are checked. */
 #define SCAN_NS UINT64_C(250000000)
@@ -297,6 +306,12 @@ static void update(struct probe *p, const char *cause)
     }
 }
 
+/* Down, or hit by a fault that has not been recovered from yet. */
+static int is_pending(const struct probe *p)
+{
+    return p->healthy != 1 || p->fault_id != 0;
+}
+
 /* The process manager reported the death of `pid`. Lock held. */
 static void on_death(pid_t pid, uint64_t t_ns)
 {
@@ -320,7 +335,11 @@ static void on_death(pid_t pid, uint64_t t_ns)
                 emit_probe(p, "death", t_ns);
             }
         }
-        update(p, "death");
+        /* Deaths of unrelated processes are frequent; do not probe healthy
+         * components because of them. */
+        if (is_pending(p)) {
+            update(p, "death");
+        }
     }
 }
 
@@ -329,16 +348,47 @@ static void update_all(const char *cause, int only_pending)
     for (size_t i = 0; i < nprobes; i++) {
         struct probe *p = &probes[i];
 
-        if (!only_pending || p->healthy != 1 || p->fault_id != 0) {
+        if (!only_pending || is_pending(p)) {
             update(p, cause);
         }
     }
 }
 
-static void arm_poll(void)
+static int any_pending(void)
+{
+    for (size_t i = 0; i < nprobes; i++) {
+        if (is_pending(&probes[i])) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Is a process probe waiting for a created process to get its name? */
+static int awaiting_candidate(void)
+{
+    int waiting = 0;
+
+    for (size_t i = 0; i < nprobes; i++) {
+        if (probes[i].kind == PROBE_PROCESS && probes[i].healthy != 1 && !probes[i].held) {
+            waiting = 1;
+        }
+    }
+    if (!waiting) {
+        return 0;
+    }
+    for (size_t i = 0; i < MAX_CANDIDATES; i++) {
+        if (candidates[i].pid != 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void arm_poll(uint64_t ns)
 {
     struct itimerspec its = {
-        .it_value = { .tv_sec = 0, .tv_nsec = (long)POLL_NS },
+        .it_value = { .tv_sec = 0, .tv_nsec = (long)ns },
         .it_interval = { .tv_sec = 0, .tv_nsec = 0 },
     };
 
@@ -350,7 +400,7 @@ static void arm_poll(void)
 static void *monitor(void *arg)
 {
     (void)arg;
-    arm_poll();
+    arm_poll(POLL_IDLE_NS);
     for (;;) {
         struct _pulse pulse;
 
@@ -385,8 +435,9 @@ static void *monitor(void *arg)
             update_all("pathspace", 1);
             break;
         case PULSE_POLL:
-            update_all("poll", 0);
-            arm_poll();
+            /* During a fault look only at the components in trouble. */
+            update_all("poll", any_pending());
+            arm_poll(awaiting_candidate() ? POLL_FAST_NS : POLL_IDLE_NS);
             break;
         default:
             break;
