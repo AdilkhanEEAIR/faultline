@@ -210,8 +210,10 @@ async function doctor(args: Args): Promise<number> {
           : report(
               'warn',
               'Target timer precision',
-              `${summary}; ${late[1]} of ${late[2]} more than one period late. ` +
-                'Expect baseline deadline misses and inflated recovery times (typical for a virtual machine).',
+              Number(late[1]) === 0
+                ? `${summary}. Budgets close to that jitter are not meaningful on this target (typical for a virtual machine).`
+                : `${summary}; ${late[1]} of ${late[2]} more than one period late. ` +
+                    'Expect baseline deadline misses and inflated recovery times (typical for a virtual machine).',
             ),
       );
     }

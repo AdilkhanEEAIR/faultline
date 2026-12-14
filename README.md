@@ -91,13 +91,12 @@ npx faultline run examples/kill-sensor.scenario.yaml --target <target-ip>
 ```
 FaultLine 0.1.0: scenario "kill-sensor" on system "demo"
 step 1/1: kill sensor_drv
-  inject kill -> sensor_drv
-  PASS  recovered_within_ms: sensor_drv healthy again 21.678 ms after the fault (budget 100 ms)
-  PASS  missed_deadlines_max: 4 missed in 525.158 ms, 2.1 expected from the baseline (4 in 995.275 ms): 2 attributed to the fault (max 10)
+  PASS  recovered_within_ms: sensor_drv healthy again 15.246 ms after the fault (budget 100 ms)
+  PASS  missed_deadlines_max: 5 missed in 520.747 ms, 2.6 expected from the baseline (5 in 996.283 ms): 2 attributed to the fault (max 15)
 
   #  fault  target      recovery  budget  excess misses  verdict
   -  -----  ----------  --------  ------  -------------  -------
-  1  kill   sensor_drv  21.7 ms   100 ms  2 (of 4)       PASS
+  1  kill   sensor_drv  15.2 ms   100 ms  2 (of 5)       PASS
 
 Result: PASS (1/1 steps met their budgets) on QNX 8.0.0
 Reports: reports/kill-sensor.json  reports/kill-sensor.html  reports/kill-sensor.junit.xml
