@@ -2,7 +2,10 @@
 // Copies the built target binaries to a QNX 8.0 target over SSH and optionally
 // runs a command there.
 //
-//   node scripts/deploy-target.mjs --target <ip> [--arch x86_64] [--run "<command>"]
+//   node scripts/deploy-target.mjs --target <ip> [--arch x86_64] [--start] [--run "<command>"]
+//
+// --start (re)starts the demo system: it stops a running supervisor, which
+// takes its components down with it, and launches a new one in the background.
 //
 // The target address always comes from --target or FAULTLINE_TARGET: targets
 // usually get their address from DHCP, so it is never stored in the repository.
@@ -44,9 +47,19 @@ function run(cmd, args) {
 }
 
 function parseArgs(argv) {
-  const args = { arch: 'x86_64', target: process.env.FAULTLINE_TARGET, user: 'root', run: null };
+  const args = {
+    arch: 'x86_64',
+    target: process.env.FAULTLINE_TARGET,
+    user: 'root',
+    run: null,
+    start: false,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const key = argv[i];
+    if (key === '--start') {
+      args.start = true;
+      continue;
+    }
     const value = argv[i + 1];
     if (key === '--target') args.target = value;
     else if (key === '--arch') args.arch = value;
@@ -81,6 +94,20 @@ function main() {
   run('scp', [...opts, '-q', ...binaries.map((b) => path.join(relOut, b)), `${dest}:${remoteBin}/`]);
   run('ssh', [...opts, dest, `chmod 755 ${binaries.map((b) => `${remoteBin}/${b}`).join(' ')}`]);
   console.log(`deployed ${binaries.join(', ')} -> ${remoteBin}`);
+
+  if (args.start) {
+    // The subshell detaches the supervisor from the SSH session; without the
+    // redirections sshd would keep the session open for as long as it runs.
+    const start = [
+      `mkdir -p ${REMOTE_DIR}/log`,
+      'slay -f supervisor >/dev/null 2>&1; sleep 1',
+      `cd ${REMOTE_DIR}`,
+      '(bin/supervisor > log/supervisor.log 2>&1 < /dev/null &)',
+      'sleep 1',
+      'cat log/supervisor.log',
+    ].join('; ');
+    run('ssh', [...opts, dest, start]);
+  }
 
   if (args.run) {
     run('ssh', [...opts, dest, args.run]);
