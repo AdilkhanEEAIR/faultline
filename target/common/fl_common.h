@@ -28,8 +28,12 @@
 #define FL_AGENT_VERSION    "0.1.0"
 #define FL_PROTOCOL_VERSION 1
 
-/* Control loop period: 100 Hz. */
+/* Default control loop period: 10 ms (100 Hz), a rate for real hardware. The
+ * controller takes another period with -p; a target with coarse timers (a
+ * virtual machine) needs a longer one, see `faultline doctor`. */
 #define FL_PERIOD_NS UINT64_C(10000000)
+#define FL_PERIOD_MIN_MS 1
+#define FL_PERIOD_MAX_MS 999
 
 /*
  * TEST HOOK of the demo sensor driver (not a QNX facility).

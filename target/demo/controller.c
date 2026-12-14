@@ -1,5 +1,7 @@
 /*
- * controller - the "safety-critical" 100 Hz control loop of the demo system.
+ * controller - the "safety-critical" periodic control loop of the demo system.
+ *
+ * Usage: controller [-p <period in ms>]     (default 10 ms, i.e. 100 Hz)
  *
  * Every period a QNX timer delivers a pulse; the loop reads one sample from the
  * sensor driver, computes a command and writes it to the actuator driver.
@@ -39,6 +41,9 @@
 #define PULSE_TICK   (_PULSE_CODE_MINAVAIL + 1)
 #define SAFE_COMMAND 0
 
+/* Length of one control period; set once in main(). */
+static uint64_t period_ns = FL_PERIOD_NS;
+
 struct devices {
     int sensor_fd;
     int actuator_fd;
@@ -54,7 +59,7 @@ struct cycle_result {
 /* Limits how long the next kernel call may stay SEND- or REPLY-blocked. */
 static void bound_next_call(void)
 {
-    uint64_t timeout_ns = FL_PERIOD_NS;
+    uint64_t timeout_ns = period_ns;
 
     (void)TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
                        NULL, &timeout_ns, NULL);
@@ -163,9 +168,21 @@ static void die(const char *what)
     exit(EXIT_FAILURE);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int opt;
+    while ((opt = getopt(argc, argv, "p:")) != -1) {
+        char *end = NULL;
+        long ms = opt == 'p' ? strtol(optarg, &end, 10) : 0;
+        if (opt != 'p' || end == optarg || *end != '\0' || ms < FL_PERIOD_MIN_MS || ms > FL_PERIOD_MAX_MS) {
+            fprintf(stderr, "usage: controller [-p <period in ms, %d..%d>]\n", FL_PERIOD_MIN_MS,
+                    FL_PERIOD_MAX_MS);
+            return EXIT_FAILURE;
+        }
+        period_ns = (uint64_t)ms * UINT64_C(1000000);
+    }
 
     struct sched_param sp = { .sched_priority = FL_PRIO_CONTROLLER };
     int rc = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
@@ -184,7 +201,7 @@ int main(void)
     memset(&st, 0, sizeof(st));
     st.generation = shared->magic == FL_STATUS_MAGIC ? shared->generation + 1 : 1;
     st.pid = (int32_t)getpid();
-    st.period_ns = FL_PERIOD_NS;
+    st.period_ns = period_ns;
 
     /* The timer pulse arrives on a private channel through a connection to self. */
     int chid = ChannelCreate(_NTO_CHF_PRIVATE);
@@ -210,11 +227,11 @@ int main(void)
     st.start_ns = t0;
     publish(shared, &st);
 
-    const uint64_t first = t0 + FL_PERIOD_NS;
+    const uint64_t first = t0 + period_ns;
     struct itimerspec its = {
         .it_value = { .tv_sec = (time_t)(first / UINT64_C(1000000000)),
                       .tv_nsec = (long)(first % UINT64_C(1000000000)) },
-        .it_interval = { .tv_sec = 0, .tv_nsec = (long)FL_PERIOD_NS },
+        .it_interval = { .tv_sec = 0, .tv_nsec = (long)period_ns },
     };
     if (timer_settime(timer, TIMER_ABSTIME, &its, NULL) == -1) {
         die("timer_settime");
@@ -222,7 +239,7 @@ int main(void)
 
     printf("controller: started, pid=%d generation=%u period_us=%llu prio=%d\n",
            (int)st.pid, (unsigned)st.generation,
-           (unsigned long long)(FL_PERIOD_NS / 1000u), FL_PRIO_CONTROLLER);
+           (unsigned long long)(period_ns / 1000u), FL_PRIO_CONTROLLER);
 
     struct devices dev = { .sensor_fd = -1, .actuator_fd = -1 };
     uint64_t next_period = 1; /* first period not yet accounted for */
@@ -241,7 +258,7 @@ int main(void)
         }
 
         const uint64_t begin = fl_now_ns();
-        const uint64_t period = (begin - t0) / FL_PERIOD_NS;
+        const uint64_t period = (begin - t0) / period_ns;
         if (period < next_period) {
             /* A pulse queued while an earlier cycle was blocked; its period
              * has already been counted as missed. */
@@ -253,7 +270,7 @@ int main(void)
         run_cycle(&dev, &res);
 
         const uint64_t end = fl_now_ns();
-        const bool late = end > t0 + (period + 1) * FL_PERIOD_NS;
+        const bool late = end > t0 + (period + 1) * period_ns;
         const uint64_t missed_now = skipped + ((res.err != 0 || late) ? 1u : 0u);
 
         st.cycles++;
@@ -269,7 +286,7 @@ int main(void)
             st.sensor_value = res.sensor_value;
         }
         st.command = res.command;
-        st.last_latency_ns = end - (t0 + period * FL_PERIOD_NS);
+        st.last_latency_ns = end - (t0 + period * period_ns);
         if (st.last_latency_ns > st.max_latency_ns) {
             st.max_latency_ns = st.last_latency_ns;
         }

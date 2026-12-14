@@ -10,6 +10,7 @@
  * so a misbehaving component cannot starve its own recovery.
  *
  * Usage: supervisor [-d <directory with the component binaries>]
+ *                   [-P <control period in ms>]   passed to the controller as -p
  * Restart counters and latencies are published through shared memory.
  */
 #include <errno.h>
@@ -57,6 +58,8 @@ static struct child children[] = {
 #define NCHILDREN (sizeof(children) / sizeof(children[0]))
 
 static char bin_dir[PATH_MAX];
+/* Control period handed to the controller, or empty for its default. */
+static char period_arg[16];
 static struct fl_sup_status *shared;
 static volatile sig_atomic_t stop_requested;
 
@@ -76,10 +79,14 @@ static int spawn_child(struct child *c)
     char path[PATH_MAX + 64];
     posix_spawnattr_t attr;
     struct sched_param sp = { .sched_priority = c->prio };
-    char *argv[] = { (char *)c->name, NULL };
+    char *argv[4] = { (char *)c->name, NULL, NULL, NULL };
     pid_t pid;
 
     snprintf(path, sizeof(path), "%s/%s", bin_dir, c->name);
+    if (period_arg[0] != '\0' && strcmp(c->name, "controller") == 0) {
+        argv[1] = "-p";
+        argv[2] = period_arg;
+    }
 
     /* Children must not inherit the supervisor's priority. */
     int rc = posix_spawnattr_init(&attr);
@@ -218,12 +225,16 @@ int main(int argc, char **argv)
     strncpy(bin_dir, dirname(self), sizeof(bin_dir) - 1);
 
     int opt;
-    while ((opt = getopt(argc, argv, "d:")) != -1) {
-        if (opt != 'd') {
-            fprintf(stderr, "usage: supervisor [-d <bin directory>]\n");
+    while ((opt = getopt(argc, argv, "d:P:")) != -1) {
+        if (opt == 'd') {
+            strncpy(bin_dir, optarg, sizeof(bin_dir) - 1);
+        } else if (opt == 'P' && strlen(optarg) < sizeof(period_arg)) {
+            /* Validated by the controller itself. */
+            strncpy(period_arg, optarg, sizeof(period_arg) - 1);
+        } else {
+            fprintf(stderr, "usage: supervisor [-d <bin directory>] [-P <control period in ms>]\n");
             return EXIT_FAILURE;
         }
-        strncpy(bin_dir, optarg, sizeof(bin_dir) - 1);
     }
 
     struct sched_param sp = { .sched_priority = FL_PRIO_SUPERVISOR };
