@@ -1,0 +1,9 @@
+# Kill the sensor driver and verify that the system heals within budget.
+name: kill-sensor
+system: demo.system.yaml
+steps:
+  - fault: kill
+    target: sensor_drv
+  - expect:
+      recovered_within_ms: 100            # default: the component's budget_ms
+      controller_missed_deadlines_max: 10 # in excess of the measured baseline

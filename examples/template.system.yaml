@@ -1,0 +1,14 @@
+# Template: describe your own QNX system for FaultLine.
+name: my-system
+components:
+  # A resource manager: healthy when the server behind `path` answers a message.
+  - name: my_driver          # name used in scenarios and reports
+    process: my_driver       # executable name (defaults to `name`)
+    probe: { type: path, path: /dev/my_driver }
+    budget_ms: 50            # must be healthy again within this time
+
+  # A plain process: healthy when a process with this name exists.
+  - name: my_app
+    probe: { type: process }
+    budget_ms: 200
+    depends_on: [my_driver]  # optional, drawn as edges in the topology view

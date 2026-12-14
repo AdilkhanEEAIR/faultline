@@ -1,0 +1,28 @@
+# System map of the bundled demo system.
+#
+# A system map tells FaultLine what a QNX system consists of, how to tell that
+# each component is healthy, and how fast each one has to recover. Copy
+# template.system.yaml to describe your own system.
+#
+# The budgets below are sized for the virtual machine this project was tested
+# on (coarse timers, slow process start). On real hardware you would tighten them.
+name: demo
+components:
+  - name: sensor_drv
+    process: sensor_drv
+    probe: { type: path, path: /dev/faultline/sensor }
+    budget_ms: 100
+
+  - name: actuator_drv
+    process: actuator_drv
+    probe: { type: path, path: /dev/faultline/actuator }
+    budget_ms: 100
+
+  - name: controller
+    process: controller
+    probe: { type: process }
+    budget_ms: 100
+    depends_on: [sensor_drv, actuator_drv]
+    # The 100 Hz control loop: at most this many periods may be lost per fault,
+    # on top of what the idle system already misses (the baseline).
+    deadline: { period_ms: 10, max_missed: 10 }
