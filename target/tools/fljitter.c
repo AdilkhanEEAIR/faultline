@@ -7,6 +7,13 @@
  * misses seen on a target come from the system under test or from the
  * platform's timer itself (typical for virtual machines).
  *
+ * Two numbers matter most:
+ *   - "periods without a pulse": counted exactly like the demo controller
+ *     counts deadline misses (absolute period grid, stale pulses ignored), so
+ *     it is the miss rate a loop with zero work would have at this period;
+ *   - "drift": how far the last pulse is behind its ideal time. A platform
+ *     that re-bases a late periodic timer loses that time for good.
+ *
  * Usage: fljitter [-p period_us] [-n samples] [-P priority]
  */
 #include <errno.h>
@@ -103,6 +110,9 @@ int main(int argc, char **argv)
     }
 
     size_t over_period = 0;
+    uint64_t next_period = 1; /* first period not yet accounted for */
+    uint64_t skipped = 0;     /* periods in which no pulse arrived */
+    uint64_t last_late = 0;
     for (size_t i = 0; i < samples; i++) {
         struct _pulse pulse;
 
@@ -120,6 +130,15 @@ int main(int argc, char **argv)
         late[i] = now > due ? now - due : 0;
         if (late[i] >= period_ns) {
             over_period++;
+        }
+        last_late = late[i];
+
+        /* The same accounting as the controller: a pulse serves the period it
+         * arrives in; one that arrives in an already served period is stale. */
+        const uint64_t k = (now - t0) / period_ns;
+        if (k >= next_period) {
+            skipped += k - next_period;
+            next_period = k + 1;
         }
     }
     const uint64_t elapsed = fl_now_ns() - t0;
@@ -148,6 +167,11 @@ int main(int argc, char **argv)
            (unsigned long long)(late[samples - 1] / 1000u),
            (unsigned long long)(sum / samples / 1000u));
     printf("  pulses later than one period: %zu of %zu\n", over_period, samples);
+    const uint64_t periods = next_period - 1;
+    printf("  periods without a pulse: %llu of %llu (%.2f %%), drift %llu us\n",
+           (unsigned long long)skipped, (unsigned long long)periods,
+           periods == 0 ? 0.0 : 100.0 * (double)skipped / (double)periods,
+           (unsigned long long)(last_late / 1000u));
 
     free(late);
     return EXIT_SUCCESS;
