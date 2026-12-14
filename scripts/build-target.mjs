@@ -2,6 +2,7 @@
 // Builds every target-side program with qcc.
 //
 //   node scripts/build-target.mjs [--arch x86_64|aarch64le]
+//   node scripts/build-target.mjs --check     only verify that the toolchain works
 //
 // Sets up the QNX toolchain environment itself (see qnx-env.mjs) and creates
 // the output directory, because the Windows-hosted SDP ships a make without a
@@ -18,9 +19,11 @@ const VARIANTS = {
 };
 
 function parseArgs(argv) {
-  const args = { arch: 'x86_64' };
+  const args = { arch: 'x86_64', check: false };
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--arch') {
+    if (argv[i] === '--check') {
+      args.check = true;
+    } else if (argv[i] === '--arch') {
       args.arch = argv[i + 1];
       i += 1;
     } else {
@@ -33,8 +36,28 @@ function parseArgs(argv) {
   return args;
 }
 
+/** Asks qcc for its target list and checks that the wanted variant is there. */
+function checkToolchain(arch) {
+  const sdp = findSdp();
+  const result = spawnSync(`${sdp.host}/usr/bin/${exe('qcc')}`, ['-V'], { env: qnxEnv(), encoding: 'utf8' });
+  if (result.error) {
+    throw result.error;
+  }
+  const listing = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+  const line = listing.split(/\r?\n/).find((l) => l.trim().split(/\s+/)[0]?.endsWith(`,${VARIANTS[arch]}`));
+  if (!line) {
+    throw new Error(`qcc has no ${VARIANTS[arch]} target; is the QNX SDP 8.0 installation complete?`);
+  }
+  const version = line.trim().split(',')[0];
+  console.log(`QNX SDP found, qcc GCC ${version}, variant ${VARIANTS[arch]}`);
+}
+
 function main() {
-  const { arch } = parseArgs(process.argv.slice(2));
+  const { arch, check } = parseArgs(process.argv.slice(2));
+  if (check) {
+    checkToolchain(arch);
+    return;
+  }
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const targetDir = path.join(repoRoot, 'target');
   const outRel = `build/${arch}`;
