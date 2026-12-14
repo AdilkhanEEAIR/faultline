@@ -35,7 +35,7 @@ export interface ErrorMsg {
   message: string;
 }
 
-export type ProbeCause = 'init' | 'death' | 'create' | 'pathspace' | 'poll';
+export type ProbeCause = 'init' | 'death' | 'create' | 'pathspace' | 'poll' | 'fault' | 'release';
 
 export interface ProbeMsg {
   type: 'probe';
@@ -53,7 +53,31 @@ export interface FaultMsg {
   target: string;
   process: string;
   pid: number;
+  /** hang, cpu-starve */
+  duration_ms?: number;
+  /** cpu-starve */
+  priority?: number;
+  cpus?: number;
+  /** slow-reply */
+  delay_ms?: number;
+  count?: number;
   t: number;
+}
+
+/** The active part of a timed fault (hang, cpu-starve) is over. */
+export interface FaultEndMsg {
+  type: 'fault_end';
+  id: number;
+  t: number;
+}
+
+/** Watched components with a thread SEND- or REPLY-blocked on `on`. */
+export interface BlockedMsg {
+  type: 'blocked';
+  t: number;
+  on: string;
+  pid: number;
+  by: { name: string; pid: number; tid: number; state: string }[];
 }
 
 export interface RecoveredMsg {
@@ -65,6 +89,8 @@ export interface RecoveredMsg {
   fault_t: number;
   /** When the process manager reported the death of the old process. */
   death_t?: number;
+  /** Hang: when the process was allowed to run again. */
+  release_t?: number;
   t: number;
   recovery_ns: number;
 }
@@ -124,6 +150,8 @@ export type AgentMessage =
   | ErrorMsg
   | ProbeMsg
   | FaultMsg
+  | FaultEndMsg
+  | BlockedMsg
   | RecoveredMsg
   | StatsMsg
   | ProcsMsg;
