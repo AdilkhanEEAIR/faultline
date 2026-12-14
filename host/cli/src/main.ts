@@ -13,6 +13,7 @@ import {
   SimAgent,
   TOOL_VERSION,
   campaignToHtml,
+  loopPeriodMs,
   parseScenario,
   parseSystemMap,
   runCampaign,
@@ -44,10 +45,13 @@ Options:
   --out <dir>        report directory for "run" and "campaign" (default: reports)
   --hang-ms <n>      campaign: length of the hang injected into every component
                      (default 200, 0 = kill only)
-  --system <file>    serve: system map to show (default: examples/demo.system.yaml)
+  --system <file>    system map (default: examples/demo.system.yaml). deploy starts
+                     the demo control loop with the period it declares, doctor
+                     compares that period with the target's timer, serve shows it
   --campaign <file>  serve: show a campaign result written by "faultline campaign"
   --http <n>         serve: HTTP port on 127.0.0.1 (default 8080)
   --no-open          serve: do not open the browser
+  --timer-seconds <n> doctor: how long each timer period is measured (default 5)
   --simulate         serve: no target; a built-in simulator invents the numbers
                      (development mode for UI work, never for measurements)
 
@@ -68,6 +72,7 @@ interface Args {
   http: number;
   open: boolean;
   simulate: boolean;
+  timerSeconds: number;
 }
 
 function parseArgs(argv: string[]): Args {
@@ -83,6 +88,7 @@ function parseArgs(argv: string[]): Args {
     http: 8080,
     open: true,
     simulate: false,
+    timerSeconds: 5,
   };
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i] as string;
@@ -102,6 +108,7 @@ function parseArgs(argv: string[]): Args {
     else if (arg === '--http') args.http = Number(value());
     else if (arg === '--no-open') args.open = false;
     else if (arg === '--simulate') args.simulate = true;
+    else if (arg === '--timer-seconds') args.timerSeconds = Number(value());
     else if (arg.startsWith('--')) throw new UsageError(`unknown option ${arg}`);
     else args.positional.push(arg);
   }
@@ -110,6 +117,9 @@ function parseArgs(argv: string[]): Args {
   }
   if (!Number.isInteger(args.http) || args.http < 1 || args.http > 65535) {
     throw new UsageError('--http must be a TCP port number');
+  }
+  if (!Number.isInteger(args.timerSeconds) || args.timerSeconds < 1 || args.timerSeconds > 120) {
+    throw new UsageError('--timer-seconds must be 1..120');
   }
   if (!Number.isInteger(args.hangMs) || args.hangMs < 0 || args.hangMs > 5000) {
     throw new UsageError('--hang-ms must be 0..5000');
@@ -138,6 +148,11 @@ function script(name: string, scriptArgs: string[], capture = false): { status: 
   return { status: result.status ?? 2, output: `${result.stdout ?? ''}${result.stderr ?? ''}`.trim() };
 }
 
+function systemFromArgs(args: Args): SystemMap {
+  const file = args.system ?? path.join(repoRoot, 'examples', 'demo.system.yaml');
+  return parseSystemMap(read(file), path.basename(file));
+}
+
 // ---------------------------------------------------------------- doctor
 
 type Level = 'ok' | 'warn' | 'fail';
@@ -148,9 +163,73 @@ function report(level: Level, title: string, detail: string): Level {
   return level;
 }
 
+/** Periods tried by the timer check, shortest first. */
+const CANDIDATE_PERIODS_MS = [10, 20, 50, 100];
+
+/**
+ * Runs a periodic timer on the target at several periods and counts, the way
+ * the demo controller counts deadline misses, the periods in which no pulse
+ * arrived. Suggests the shortest period that was kept together with every
+ * longer one (a single clean short period next to a dirty longer one is luck).
+ */
+function timerCheck(args: Args, target: string, mapPeriodMs: number | null, mapName: string, actualPeriodMs: number | null): Level {
+  const command = CANDIDATE_PERIODS_MS.map(
+    (ms) => `bin/fljitter -p ${ms * 1000} -n ${Math.round((args.timerSeconds * 1000) / ms)}`,
+  ).join('; ');
+  const jitter = script('target-exec.mjs', ['--target', target, command], true);
+  const runs = [
+    ...jitter.output.matchAll(/period_us=(\d+)[\s\S]*?periods without a pulse: (\d+) of (\d+) \(([0-9.]+) %\), drift (\d+) us/g),
+  ].map((m) => ({
+    periodMs: Number(m[1]) / 1000,
+    skipped: Number(m[2]),
+    periods: Number(m[3]),
+    percent: m[4] as string,
+    driftMs: Number(m[5]) / 1000,
+  }));
+  if (jitter.status !== 0 || runs.length !== CANDIDATE_PERIODS_MS.length) {
+    return report('warn', 'Target timer precision', 'could not run bin/fljitter (run "faultline deploy" first)');
+  }
+
+  const firstKept = runs.findIndex((_, i) => runs.slice(i).every((r) => r.skipped === 0));
+  const suitable = firstKept === -1 ? undefined : runs[firstKept];
+  const advice =
+    suitable === undefined
+      ? `no period up to ${CANDIDATE_PERIODS_MS.at(-1)} ms was kept in this measurement; deadline checks are not meaningful on this target right now`
+      : `suggested control-loop period: ${suitable.periodMs} ms or longer`;
+
+  let level: Level = 'ok';
+  let verdict = '';
+  if (mapPeriodMs !== null) {
+    if (suitable === undefined || mapPeriodMs < suitable.periodMs) {
+      level = 'warn';
+      verdict = `; system "${mapName}" declares ${mapPeriodMs} ms: expect deadline misses with no fault injected`;
+    } else {
+      verdict = `; system "${mapName}" declares ${mapPeriodMs} ms: ok`;
+    }
+    if (actualPeriodMs !== null && Math.abs(actualPeriodMs - mapPeriodMs) > 0.0005) {
+      level = 'warn';
+      verdict += `, but the loop on the target runs at ${actualPeriodMs} ms (run "faultline deploy" with this system map)`;
+    }
+  } else if (suitable === undefined) {
+    level = 'warn';
+  }
+  report(level, 'Target timer precision', `${advice}${verdict}`);
+  for (const r of runs) {
+    console.log(
+      `         ${String(r.periodMs).padStart(3)} ms timer: ${r.skipped} of ${r.periods} periods without a pulse (${r.percent} %), ` +
+        `drift ${r.driftMs.toFixed(0)} ms${r === suitable ? '   <- shortest period kept' : ''}`,
+    );
+  }
+  console.log(
+    `         (${args.timerSeconds} s per period. Timer quality of a virtual machine changes over time: repeat, or use --timer-seconds 30.)`,
+  );
+  return level;
+}
+
 async function doctor(args: Args): Promise<number> {
   const target = requireTarget(args);
   const levels: Level[] = [];
+  let actualPeriodMs: number | null = null;
 
   const [major = 0, minor = 0] = process.versions.node.split('.').map(Number);
   levels.push(
@@ -184,7 +263,8 @@ async function doctor(args: Args): Promise<number> {
       );
       try {
         const stats = await agent.request('STATS', 'stats');
-        levels.push(report('ok', 'Control loop status', `${stats.cycles} cycles, period ${stats.period_us / 1000} ms`));
+        actualPeriodMs = stats.period_us / 1000;
+        levels.push(report('ok', 'Control loop status', `${stats.cycles} cycles, period ${actualPeriodMs} ms`));
       } catch (err) {
         levels.push(report('warn', 'Control loop status', `${(err as Error).message} (deadline checks will be unavailable)`));
       }
@@ -195,28 +275,10 @@ async function doctor(args: Args): Promise<number> {
     levels.push(report('fail', 'Agent', `${(err as Error).message}: run "faultline deploy"`));
   }
 
-  // Timer precision decides how meaningful millisecond budgets are on this target.
+  // Timer precision decides which control-loop periods this target can keep.
   if (ssh.status === 0) {
-    const jitter = script('target-exec.mjs', ['--target', target, 'bin/fljitter -n 200'], true);
-    const late = /pulses later than one period: (\d+) of (\d+)/.exec(jitter.output);
-    const stats = /p50=(\d+) p90=(\d+) p99=(\d+) max=(\d+)/.exec(jitter.output);
-    if (jitter.status !== 0 || late === null || stats === null) {
-      levels.push(report('warn', 'Target timer precision', 'could not run bin/fljitter (deploy first)'));
-    } else {
-      const summary = `10 ms timer pulses arrive p50 ${stats[1]} us / p99 ${stats[3]} us / max ${stats[4]} us late`;
-      levels.push(
-        Number(late[1]) === 0 && Number(stats[3]) < 2000
-          ? report('ok', 'Target timer precision', summary)
-          : report(
-              'warn',
-              'Target timer precision',
-              Number(late[1]) === 0
-                ? `${summary}. Budgets close to that jitter are not meaningful on this target (typical for a virtual machine).`
-                : `${summary}; ${late[1]} of ${late[2]} more than one period late. ` +
-                    'Expect baseline deadline misses and inflated recovery times (typical for a virtual machine).',
-            ),
-      );
-    }
+    const system = systemFromArgs(args);
+    levels.push(timerCheck(args, target, loopPeriodMs(system), system.name, actualPeriodMs));
   }
 
   const failed = levels.includes('fail');
@@ -231,7 +293,18 @@ function deploy(args: Args): number {
   if (script('build-target.mjs', []).status !== 0) {
     throw new RunError('target build failed');
   }
-  if (script('deploy-target.mjs', ['--target', target, '--start']).status !== 0) {
+  // The demo control loop runs with the period the system map declares.
+  const system = systemFromArgs(args);
+  const periodMs = loopPeriodMs(system);
+  const deployArgs = ['--target', target, '--start'];
+  if (periodMs !== null) {
+    if (!Number.isInteger(periodMs) || periodMs < 1 || periodMs > 999) {
+      throw new ConfigError(`system "${system.name}": deadline.period_ms must be a whole number of milliseconds (1..999) to deploy the demo system`);
+    }
+    deployArgs.push('--period', String(periodMs));
+    console.log(`control-loop period from system "${system.name}": ${periodMs} ms`);
+  }
+  if (script('deploy-target.mjs', deployArgs).status !== 0) {
     throw new RunError('deploy failed');
   }
   return 0;
@@ -365,13 +438,12 @@ async function campaign(args: Args): Promise<number> {
 // ---------------------------------------------------------------- serve
 
 async function serveCommand(args: Args): Promise<number> {
-  const systemFile = args.system ?? path.join(repoRoot, 'examples', 'demo.system.yaml');
-  const system = parseSystemMap(read(systemFile), path.basename(systemFile));
+  const system = systemFromArgs(args);
   const loaded = args.campaign === undefined ? null : (JSON.parse(read(args.campaign)) as CampaignResult);
   if (loaded !== null && (!Array.isArray(loaded.rows) || loaded.run === undefined)) {
     throw new ConfigError(`${args.campaign}: not a campaign result written by "faultline campaign"`);
   }
-  const agent: Agent = args.simulate ? new SimAgent() : await connectAgent(requireTarget(args), args.port);
+  const agent: Agent = args.simulate ? new SimAgent(loopPeriodMs(system) ?? 10) : await connectAgent(requireTarget(args), args.port);
   try {
     await serve({
       agent,
