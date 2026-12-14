@@ -110,6 +110,11 @@ Then open the dashboard and click **Kill**:
 npx faultline serve --target <target-ip>
 ```
 
+The Report tab collects the verdict of every fault injected in the session and
+exports it as HTML, JSON or JUnit XML:
+
+![Report tab of the dashboard](docs/img/dashboard-report.png)
+
 ## Commands
 
 | Command | What it does |
