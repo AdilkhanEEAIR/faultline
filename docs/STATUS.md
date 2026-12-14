@@ -240,6 +240,20 @@ Result: PASS (1/1 steps met their budgets) on QNX 8.0.0
 (exit code 0)
 ```
 
+**Fresh clone at 100 ms:** after the last commit of this review the
+repository was cloned again and only the README quick start was followed
+(`npm install`, `npm run build`, `faultline deploy`, `faultline run`):
+
+```
+control-loop period from system "demo": 100 ms
+controller: started, pid=9498653 generation=54 period_us=100000 prio=30
+...
+step 1/1: kill sensor_drv
+  PASS  recovered_within_ms: sensor_drv healthy again 26.655 ms after the fault (budget 100 ms)
+  PASS  missed_deadlines_max: 1 missed in 530.098 ms, 0 expected from the baseline (0 in 995.771 ms): 1 attributed to the fault (max 2)
+Result: PASS (1/1 steps met their budgets) on QNX 8.0.0
+```
+
 **Screenshots:** all three files in `docs/img` were taken again in one
 dashboard session at 100 ms (one kill, one 200 ms hang; the campaign tab shows
 the 500 ms campaign above). The live timeline shows 2 missed periods in the
@@ -611,9 +625,6 @@ this run.)
   period too. `faultline doctor --timer-seconds 30` re-measures.
 - In a campaign a 200 ms hang costs 1-2 periods against a limit of 2: it
   passed in every run so far, with no margin.
-- The fresh-clone check of the README was done before this review (at 10 ms).
-  The same commands were run again from the working tree at 100 ms, not from a
-  new clone.
 - The explanation for the remaining "seen by poll" detections is a hypothesis.
 - `cpu-starve` is capped at 200 ms, two periods of the demo loop: it costs
   1-2 periods, measurable but small.
