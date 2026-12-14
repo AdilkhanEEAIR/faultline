@@ -1,7 +1,7 @@
 # Status
 
-Last updated: 2026-12-15. **All stages (0-7) are built and verified on the
-target. The repository is in a submittable state.** What is left can only be
+Last updated: 2026-12-15 (after the event-path review). **All stages (0-7) are
+built and verified on the target. The repository is in a submittable state.** What is left can only be
 done by the owner (see the end of this file).
 
 ## Summary
@@ -20,6 +20,99 @@ done by the owner (see the end of this file).
 Quality gates at the last commit: target build with `-Wall -Wextra -Werror`
 clean; `npm run typecheck`, `npm run lint`, `npm test` (15 tests) pass.
 
+## Review of 2026-12-15: does the agent really work from events?
+
+The first dashboard screenshot showed every probe change as "seen by poll"
+while three documents said that the agent does not poll. Measured with the new
+`scripts/probe-causes.mjs` (20 kills, the `cause` of the first "down" and the
+first "up" probe event of each):
+
+| Agent | Component | "down" by an event | "up" by an event |
+|-------|-----------|--------------------|------------------|
+| before (5 ms poll of every component) | `sensor_drv` (path probe) | 3 of 20 | 14 of 20 |
+| after | `sensor_drv` (path probe) | 15 of 20 | 19 of 20 |
+| after | `controller` (process probe) | 20 of 20 | 20 of 20 |
+
+- **Cause:** the monitor thread probed every healthy component every 5 ms, and
+  one probe round trip costs milliseconds on this VM, so pulses usually
+  arrived while a poll was running, and the poll reached the faulted component
+  first.
+- **Fix** (`target/faultd/probes.c`): the safety-net poll runs every 100 ms;
+  while any component is down or has a fault pending, polls and events look
+  only at those components; a 5 ms re-check remains only while a newly created
+  process cannot be identified by name yet.
+- **What is left:** 5 of 20 "down" and 1 of 20 "up" detections of the driver
+  still come from the poll. The "down" ones are early, not late (0.8-2.4 ms
+  after the kill, before procnto reports anything). They cluster right after
+  the fault command arrives; a plausible explanation, **not verified**, is
+  that the network packet wakes the idle virtual CPU and the overdue poll
+  timer fires at that moment.
+- **Documents:** README, ARCHITECTURE, PROTOCOL, codelab, video script and
+  Devpost text no longer say that the agent does not poll; they say that it is
+  event-driven with a 100 ms safety-net poll and quote the measured shares.
+  Both recorded sessions in PROTOCOL.md and the screenshot
+  `docs/img/dashboard-live.png` were taken again with the new agent.
+- The median recovery of the 20 driver kills was about the same before and
+  after (35.8 ms and 36.3 ms), so the change fixes how detections are made and
+  what the documents may claim; it did not make this VM's numbers smaller.
+
+Summary lines of the three runs (the per-kill lines are omitted):
+
+```
+$ node scripts/probe-causes.mjs --target <ip> --count 20          # before the fix
+"down" detections: 3 of 20 by process-manager events, 17 by poll  {"poll":17,"pathspace":3}
+"up" detections:   14 of 20 by process-manager events, 6 by poll  {"poll":6,"pathspace":14}
+recovery_ms: min 13.9  median 35.8  max 49.1
+
+$ node scripts/probe-causes.mjs --target <ip> --count 20          # after the fix
+"down" detections: 15 of 20 by process-manager events, 5 by poll  {"pathspace":15,"poll":5}
+"up" detections:   19 of 20 by process-manager events, 1 by poll  {"pathspace":19,"poll":1}
+recovery_ms: min 12.7  median 36.3  max 56.1
+
+$ node scripts/probe-causes.mjs --target <ip> --count 20 --component controller
+"down" detections: 20 of 20 by process-manager events, 0 by poll  {"death":20}
+"up" detections:   20 of 20 by process-manager events, 0 by poll  {"create":20}
+recovery_ms: min 11.2  median 16.2  max 21.6
+```
+
+### `all-faults` re-run after the limit change
+
+```
+$ npx faultline run examples/all-faults.scenario.yaml --target <ip>
+FaultLine 0.1.0: scenario "all-faults" on system "demo"
+step 1/5: kill sensor_drv
+  PASS  recovered_within_ms: sensor_drv healthy again 44.829 ms after the fault (budget 100 ms)
+  PASS  missed_deadlines_max: 15 missed in 549.147 ms, 16 expected from the baseline (29 in 997.827 ms): 0 attributed to the fault (max 15)
+step 2/5: kill controller
+  PASS  recovered_within_ms: controller healthy again 21.096 ms after the fault (budget 100 ms)
+  PASS  missed_deadlines_max: 22 missed in 524.123 ms, 10.5 expected from the baseline (20 in 996.194 ms): 11 attributed to the fault (max 25)
+step 3/5: hang actuator_drv 200 ms
+  PASS  recovered_within_ms: actuator_drv answered again 0.442 ms after it was released (budget 100 ms); unavailable for 220.853 ms in total
+  PASS  missed_deadlines_max: 31 missed in 725.273 ms, 26.2 expected from the baseline (36 in 995.851 ms): 5 attributed to the fault (max 40)
+step 4/5: slow-reply sensor_drv 10 x 20 ms
+  PASS  components_stayed_healthy: no watched component became unhealthy
+  PASS  missed_deadlines_max: 42 missed in 706.543 ms, 30.5 expected from the baseline (43 in 996.997 ms): 12 attributed to the fault (max 30)
+step 5/5: cpu-starve prio 33 100 ms
+  PASS  components_stayed_healthy: no watched component became unhealthy
+  PASS  missed_deadlines_max: 23 missed in 605.851 ms, 14 expected from the baseline (23 in 996.442 ms): 9 attributed to the fault (max 25)
+
+  #  fault       target        recovery  budget  excess misses  verdict
+  -  ----------  ------------  --------  ------  -------------  -------
+  1  kill        sensor_drv    44.8 ms   100 ms  0 (of 15)      PASS
+  2  kill        controller    21.1 ms   100 ms  11 (of 22)     PASS
+  3  hang        actuator_drv  0.4 ms    100 ms  5 (of 31)      PASS
+  4  slow-reply  sensor_drv    -         -       12 (of 42)     PASS
+  5  cpu-starve  cpu           -         -       9 (of 23)      PASS
+
+Result: PASS (5/5 steps met their budgets) on QNX 8.0.0
+Reports: reports/all-faults.json  reports/all-faults.html  reports/all-faults.junit.xml
+(exit code 0)
+```
+
+All five steps passed in this run. It was taken in a noisy phase of the VM
+(the baseline alone was 20-43 missed periods per second), so a different run
+can still fail a deadline check; the earlier recorded run failed step 2.
+
 ## Read this first: timer precision of the test VM
 
 The test VM runs in VirtualBox **on top of Hyper-V** (VBox.log: "VT-x is not
@@ -37,8 +130,14 @@ The owner decided to keep this VM as it is (Hyper-V stays on). Consequences,
 all of them visible in the recorded outputs below:
 
 - The 100 Hz demo controller misses periods **with no fault injected**. The
-  rate comes in bursts: between about 2 % and, in bad phases, 40 % of the
-  periods. The Stage 1 acceptance item "zero misses when idle" is therefore
+  rate comes in phases: between about 2 % and, in bad phases, 40 % of the
+  periods. In bad phases a 10 ms timer fired on average every 11 to 15 ms (five
+  `fljitter` runs on 2026-12-15), which points at the 15.6 ms default timer
+  step of a Windows host (an
+  inference from the numbers, not something that was traced). A separate host
+  process requesting a 1 ms timer resolution for the duration of a measurement
+  made no difference (tried once, 2026-12-15), so there is no known way to
+  get a quiet phase on demand without changing the host setup. The Stage 1 acceptance item "zero misses when idle" is therefore
   **not met on this VM**. The cause is the platform timer, not the demo code:
   the same lateness shows up in `fljitter`, which does no I/O at all.
 - Recovery times of the same fault vary: a killed driver was back after 5 ms
@@ -84,6 +183,8 @@ virtualized; numbers are not hard real-time figures.
 | 5 | `slow-reply`: 10 replies delayed by 20 ms cost the loop about 16 periods | pass |
 | 6 | `faultline campaign examples/demo.system.yaml --target <ip>` completes unattended (6 faults) and writes JSON, HTML, JUnit | pass |
 | 6 | the dashboard shows the heat map from that run (`serve --campaign reports/campaign-demo.json`) | pass (screenshot `docs/img/dashboard-campaign.png`) |
+| 2 | share of probe changes reported by process-manager events, 20 kills each (`scripts/probe-causes.mjs`) | driver: down 15/20, up 19/20; controller: 20/20 and 20/20 (see the review section) |
+| 5 | `examples/all-faults.scenario.yaml` (every fault type in one run), re-run after the limit change | pass: 5 of 5 steps, exit code 0 |
 | 7 | fresh `git clone`, then only the README quick start: `npm install`, `npm run build`, `deploy`, `doctor`, `run` | pass: PASS report, exit code 0 |
 | 7 | codelab followed start to finish with the driver in `examples/codelab` (build with `qcc`, FAIL without a supervisor, PASS with `keepalive.sh`, hang, dashboard, clean-up) | pass; its output blocks are the recorded ones |
 
@@ -276,10 +377,13 @@ this run.)
 
 ## Known weak spots (honest list)
 
-- `all-faults.scenario.yaml` failed one of five steps in its recorded run
-  (`kill controller`, 18 excess misses against a limit of 10 at that time) in
-  a noisy phase of the VM; the limit for that step is 25 now. It has not been
-  re-run since.
+- Deadline verdicts depend on the VM's phase. `all-faults.scenario.yaml`
+  failed one of five steps in its first recorded run and passed all five in
+  the re-run above; neither is guaranteed for the next run.
+- The screenshot `docs/img/dashboard-live.png` was taken in a bad phase: its
+  timeline shows about 30 % of the periods missed with no fault. It is what the
+  target did at that moment.
+- The explanation for the remaining "seen by poll" detections is a hypothesis.
 - The effect of `cpu-starve` at 50-100 ms is of the same size as the VM's
   baseline noise, so it is measured but not impressive on this target.
 - A hang of a plain process is "detected" only because the agent knows it
@@ -292,8 +396,7 @@ this run.)
 
 ## Next step
 
-- Owner actions below. If time remains before the freeze: re-run
-  `examples/all-faults.scenario.yaml` in a quiet phase and record the video.
+- Owner actions below.
 
 ## Findings about this install
 
