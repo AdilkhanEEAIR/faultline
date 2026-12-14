@@ -1,97 +1,35 @@
 # FaultLine
 
-**Prove your QNX system survives a driver crash - with numbers.**
-
-FaultLine is a fault-injection and recovery-verification tool for QNX 8.0
-systems. It deliberately breaks a running QNX system, measures how it recovers
-on the target's own clock, and reports whether each component met its recovery
-budget. One exit code makes the result usable in CI.
+FaultLine injects faults into a running QNX 8.0 system (kill, hang, CPU
+starvation, slow driver replies), measures on the target's own clock how long
+each component takes to recover, and exits non-zero when a component misses its
+recovery budget.
 
 ![FaultLine dashboard after killing one driver and hanging another on a QNX 8.0 target](docs/img/dashboard-live.png)
 
-QNX's central promise is microkernel fault isolation: a crashed user-space
-driver can be restarted without taking the system down. Teams usually *assume*
-that this works for their system. FaultLine *tests* it, and puts a number and a
-pass/fail verdict on it. Functional-safety practice (ISO 26262, IEC 61508)
-recommends fault-injection testing; FaultLine makes it automated and repeatable
-on QNX.
-
-## What it does
-
-- **Injects faults** into a live QNX system through a small agent on the
-  target: `kill` (SIGKILL), `hang` (SIGSTOP ... SIGCONT), `cpu-starve` (bounded
-  high-priority CPU hog), and `slow-reply` (a test hook of the bundled demo
-  driver).
-- **Measures recovery on the target.** The agent takes a monotonic timestamp
-  right before the fault and another the moment the component answers again.
-  It is woken by QNX process-manager pulses (process death, process creation,
-  pathname-space change); a slow poll remains only as a safety net. Measured
-  on the test VM over 20 kills, 19 driver recoveries and 20 of 20 process
-  recoveries were timestamped at the event.
-- **Checks budgets.** Every component declares a recovery budget in
-  milliseconds; a control loop declares how many deadlines it may miss. The
-  verdict is PASS or FAIL per check.
-- **Maps the blast radius.** Campaign mode faults every component in turn and
-  shows which *other* components were disturbed.
-- **Works on your system.** A YAML *system map* describes any QNX system
-  (components, health probes, budgets). The bundled demo system is just one
-  example.
-- **Reports** as JSON, JUnit XML and a self-contained HTML page, and shows
-  everything live in a web dashboard.
-
-![Blast-radius heat map of the demo system](docs/img/dashboard-campaign.png)
-
-*A campaign on the demo system with 500 ms hangs
-(`faultline campaign examples/demo.system.yaml --hang-ms 500`): every kill is
-recovered within budget and costs the control loop at most one period, but a component
-that hangs for 500 ms costs it 4 periods against a limit of 2 (5 in another
-recorded run), because nothing detects a hang. Each failing row has a red cell
-that names what was exceeded. With the default 200 ms hangs the same system stays
-inside every limit (1-2 periods per hang).*
-
-## Requirements
-
-| | |
-|---|---|
-| **QNX version** | QNX OS 8.0 (QNX SDP 8.0, "QNX Everywhere" non-commercial licence is fine) |
-| **Toolchain** | `qcc` from the SDP (GCC 12.2.0), variant `gcc_ntox86_64` (or `gcc_ntoaarch64le`). The SDP is found in `~/qnx800` or through the `QNX_SDP_DIR` environment variable |
-| **Target** | any QNX 8.0 system reachable over SSH as `root` with a writable `/data`: hardware, or a virtual machine built with `mkqnximage` (QEMU, VirtualBox, VMware) |
-| **Host** | Windows, Linux or macOS with Node.js 22.18 or newer and an `ssh`/`scp` client |
-
-### Tested configuration
-
-Everything in this repository was built and run on: **QNX 8.0.0 x86_64 virtual
-machine built with `mkqnximage --type=vbox`, VirtualBox 7.2, Windows 11 host,
-QNX SDP 8.0 hosted on Windows**. [docs/STATUS.md](docs/STATUS.md) lists each
-check with its recorded output.
-
-Supported by design, **not tested here**: a QEMU image built with
-`mkqnximage --type=qemu` on an Ubuntu host (same steps, same commands: the
-tools only need the target's address), aarch64 targets
-(`node scripts/build-target.mjs --arch aarch64le`), and physical hardware.
-
 ## Quick start
 
+Needed on the host: QNX SDP 8.0 (in `~/qnx800`, or anywhere with `QNX_SDP_DIR`
+pointing to it), Node.js 22.18 or newer, `ssh` and `scp`. Needed as a target: a
+QNX 8.0 system reachable over SSH as `root`, with a writable `/data`.
+
 ```
+git clone https://github.com/AdilkhanEEAIR/faultline.git
+cd faultline
 npm install
 npm run build
 
 npx faultline deploy --target <target-ip>
 npx faultline doctor --target <target-ip>
 npx faultline run examples/kill-sensor.scenario.yaml --target <target-ip>
+npx faultline serve --target <target-ip>
 ```
 
-`<target-ip>` is the address of your QNX target (for a `mkqnximage` VM:
-`mkqnximage --getip`). You can also set `FAULTLINE_TARGET` instead of passing
-`--target`.
-
-- `deploy` cross-compiles the target programs with `qcc`, copies them to
-  `/data/faultline` over SSH, and starts the demo system and the agent. The
-  scripts set up the QNX toolchain environment themselves; there is no need to
-  source `qnxsdp-env` first.
-- `doctor` checks Node, the toolchain, SSH and the agent, measures the timer
-  precision of the target and suggests a control-loop period it can keep.
-- `run` executes a scenario. Output of a real run on the tested configuration:
+`<target-ip>` is the address of the target (for a `mkqnximage` VM:
+`mkqnximage --getip`); `FAULTLINE_TARGET` can be set instead of `--target`.
+`deploy` cross-compiles the target programs with `qcc`, copies them to
+`/data/faultline` and starts them. `run` kills the demo sensor driver and
+checks its recovery. Recorded on the tested configuration:
 
 ```
 FaultLine 0.1.0: scenario "kill-sensor" on system "demo"
@@ -108,74 +46,128 @@ Reports: reports/kill-sensor.json  reports/kill-sensor.html  reports/kill-sensor
 ```
 
 Exit codes: `0` all budgets met, `1` at least one violated, `2` tool error.
+`serve` opens the dashboard shown above on `http://127.0.0.1:8080/`.
 
-Then open the dashboard and click **Kill**:
+## QNX version, target, toolchain
 
-```
-npx faultline serve --target <target-ip>
-```
+| | |
+|---|---|
+| QNX version | QNX OS 8.0.0, built with QNX SDP 8.0 (the non-commercial licence is sufficient) |
+| Target | x86_64. Tested on a virtual machine built with `mkqnximage --type=vbox`, VirtualBox 7.2, Windows 11 host |
+| Toolchain | `qcc -Vgcc_ntox86_64` (GCC 12.2.0), C11, `-Wall -Wextra -Werror`, no third-party C code |
+| Build | Target: `node scripts/build-target.mjs` (drives `target/Makefile`; sets up the SDP environment itself, `qnxsdp-env` need not be sourced). Host: `npm run build` |
+| Run | `faultline deploy` installs to `/data/faultline/bin` and starts `supervisor` (demo system) and `faultd` (agent, TCP port 7070) as root. Everything else runs on the host through the `faultline` CLI |
+| Not tested | QEMU images (`mkqnximage --type=qemu`), aarch64 (`node scripts/build-target.mjs --arch aarch64le`), physical hardware. The tools only need the target's address, but none of these has been run |
 
-The Report tab collects the verdict of every fault injected in the session and
-exports it as HTML, JSON or JUnit XML:
+[docs/STATUS.md](docs/STATUS.md) lists every recorded run with its result.
 
-![Report tab of the dashboard](docs/img/dashboard-report.png)
+## How FaultLine uses QNX
+
+The agent and the demo system are written against native QNX interfaces.
+
+| QNX mechanism | File | Function | What to look at |
+|---------------|------|----------|-----------------|
+| Process-manager events as pulses: `procmgr_event_notify_add()`, `MsgRegisterEvent()`, `PROCMGR_EVENT_PROCESS_DEATH` / `_PROCESS_CREATE` / `_PATHSPACE` | `target/faultd/probes.c` | `subscribe`, `probes_start`, `monitor` | `"cause":"death"`, `"pathspace"`, `"create"` in the agent's `probe` events |
+| Pulse priorities to order events before the safety-net poll; one-shot re-armed timer | `target/faultd/probes.c` | `subscribe`, `arm_poll`, `monitor` | `node scripts/probe-causes.mjs --target <ip>`: share of detections made by events |
+| Kernel timeouts on message passing: `TimerTimeout()` | `target/faultd/probes.c`, `target/demo/controller.c` | `eval_path`, `bound_next_call` | a hung driver turns "unhealthy" instead of blocking the agent or the loop |
+| Server identity of a connection: `ConnectServerInfo()` | `target/faultd/probes.c` | `eval_path` | the new `pid` in `probe` / `recovered` events |
+| Process filesystem: `/proc/<pid>/ctl` with `DCMD_PROC_TIDSTATUS`, `/proc/<pid>/exefile` | `target/faultd/procs.c` | `procs_threads`, `procs_name` | `LIST` and `BLOCKED` replies (thread states, blocked-on pid) |
+| Per-CPU threads with `ThreadCtl(_NTO_TCTL_RUNMASK)`, bounded by `ClockCycles()` | `target/faultd/faults.c` | `hog_main`, `fault_cpu_starve` | `fault` / `fault_end` events of `cpu-starve` |
+| Resource manager framework: `dispatch_create`, `iofunc_func_init`, `resmgr_attach`, `dispatch_block`, custom `devctl` | `target/demo/sensor_drv.c`, `target/demo/actuator_drv.c`, `examples/codelab/mydrv.c` | `main`, `io_read`, `io_write`, `io_devctl` | `cat /dev/faultline/sensor` on the target |
+| Timer pulses for a periodic loop: `timer_create()` + `SIGEV_PULSE_INIT`, `MsgReceivePulse()` | `target/demo/controller.c` | `main` | `bin/flstat` on the target: cycles, misses, latency |
+| Death notification and restart: `PROCMGR_EVENT_PROCESS_DEATH` pulse, `waitpid()`, `posix_spawnattr_setschedparam()` | `target/demo/supervisor.c` | `main`, `reap_and_restart`, `spawn_child` | `log/supervisor.log` on the target: "restarted as pid ... in ... ms" |
+| Shared memory objects for lock-free status: `shm_open()`, `/dev/shmem` | `target/common/fl_status.c` | `fl_status_map_rw`, `fl_ctrl_snapshot` | `STATS` reply of the agent |
+| Timer precision of the platform | `target/tools/fljitter.c` | `main` | `faultline doctor`: "Target timer precision" |
+| Cross toolchain: `qcc -Vgcc_ntox86_64`, `-Wall -Wextra -Werror` | `target/Makefile`, `scripts/build-target.mjs`, `scripts/qnx-env.mjs` | - | `faultline deploy` output |
+
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the timeline of one measured
+recovery; [docs/PROTOCOL.md](docs/PROTOCOL.md) has recorded sessions with the
+agent.
+
+## How a run works
+
+A small agent, `faultd`, runs on the target. Before a fault it reads
+`CLOCK_MONOTONIC`, then sends the signal. It has subscribed to process-manager
+pulses for process death, process creation and pathname-space changes, so it
+is woken when the restarted component is back, probes it, and reads the clock
+again. The difference is the recovery time; the network is not part of it. A
+100 ms poll remains as a safety net. Over 20 kills on the tested VM, 19 driver
+recoveries and 20 of 20 process recoveries were timestamped at the event.
+
+A system map (YAML) lists the components, how to probe each one, and its
+recovery budget. A scenario lists the faults. Each fault ends in checks:
+
+| Fault | Scenario fields | On the target | Checks |
+|-------|-----------------|---------------|--------|
+| `kill` | `target` | `SIGKILL` | healthy again within the budget; deadline misses within the limit |
+| `hang` | `target`, `duration_ms` | `SIGSTOP`, then `SIGCONT` | answering again within the budget after release; deadline misses within the limit. The report also gives the total outage and who was blocked on the component |
+| `cpu-starve` | `priority`, `duration_ms` | busy threads on every CPU, at most 200 ms, always below the supervisor's priority | no component went down; deadline misses within the limit |
+| `slow-reply` | `target`, `delay_ms`, `count` | the driver delays its next replies | no component went down; deadline misses within the limit |
+
+`slow-reply` is a test hook of the bundled demo driver
+(`FL_DCMD_SENSOR_SLOW_REPLY` in `target/common/fl_common.h`). It is not a QNX
+facility, and a driver without the hook rejects it.
+
+Deadline misses are counted for a component that declares a `deadline` (the
+demo controller). The runner observes the idle miss rate before each fault and
+attributes to the fault only the misses above it.
 
 ## Commands
 
-| Command | What it does |
-|---------|--------------|
-| `faultline doctor --target <ip>` | Checks the toolchain, the target and the agent; measures the target's timer at 10, 20, 50 and 100 ms and suggests the shortest control-loop period it keeps. |
-| `faultline deploy --target <ip>` | Builds with `qcc`, copies over SSH, (re)starts the demo system and the agent. The demo control loop runs with the period of the system map (`--system <file>`, default `examples/demo.system.yaml`). |
-| `faultline run <scenario.yaml> --target <ip>` | Runs a scenario; prints verdicts; writes JSON, HTML and JUnit reports to `reports/`. |
-| `faultline campaign <system.yaml> --target <ip>` | Kills and hangs every component in turn; prints the blast-radius matrix; writes reports. |
-| `faultline serve --target <ip>` | Starts the dashboard on `http://127.0.0.1:8080/`. `--system <file>` shows your own system, `--campaign <file>` loads a campaign result. |
+| Command | Purpose |
+|---------|---------|
+| `faultline deploy --target <ip>` | Build with `qcc`, copy over SSH, (re)start the demo system and the agent. `--system <file>` selects the system map whose control-loop period is used |
+| `faultline doctor --target <ip>` | Check the toolchain, SSH and the agent; measure the target's timer at 10, 20, 50 and 100 ms and suggest a control-loop period |
+| `faultline run <scenario.yaml> --target <ip>` | Run a scenario, print the verdicts, write JSON, HTML and JUnit reports to `reports/` |
+| `faultline campaign <system.yaml> --target <ip>` | Kill and then hang every component in turn, print the blast-radius matrix, write reports. `--hang-ms <n>` sets the hang length (default 200) |
+| `faultline serve --target <ip>` | Dashboard on `127.0.0.1:8080`. `--system <file>` shows another system, `--campaign <file>` loads a campaign result |
 
-`faultline --help` lists every option.
+`faultline --help` lists every option. Example scenarios for each fault are in
+[examples/](examples).
 
-## Faults
+## Campaign
 
-| Fault | In a scenario | What happens on the target |
-|-------|---------------|----------------------------|
-| `kill` | `fault: kill`, `target` | `SIGKILL`. Verdict: healthy again within the budget. |
-| `hang` | `fault: hang`, `target`, `duration_ms` | `SIGSTOP`, then `SIGCONT`. Verdict: answering again within the budget after release; the report also shows the total outage and who was blocked on the component. |
-| `cpu-starve` | `fault: cpu-starve`, `priority`, `duration_ms` | Busy threads on every CPU at the given priority. Capped at 200 ms and always below the supervisor. Verdict: no component went down, deadline misses within the limit. |
-| `slow-reply` | `fault: slow-reply`, `target`, `delay_ms`, `count` | The driver delays its next replies. **This uses a test hook of the bundled demo driver** (`FL_DCMD_SENSOR_SLOW_REPLY` in `target/common/fl_common.h`); it is not a QNX facility, and a driver without the hook rejects it. |
+![Blast-radius matrix of the demo system](docs/img/dashboard-campaign.png)
 
-Example scenarios for each are in [examples/](examples).
+Recorded with `faultline campaign examples/demo.system.yaml --hang-ms 500`.
+Every kill is recovered within budget and costs the control loop at most one
+period. A component that hangs for 500 ms costs it 4 periods against a limit of
+2 (5 in another recorded run): nothing in the demo system detects a hang. With
+the default 200 ms hangs the same system stays inside every limit (1-2 periods
+per hang). A failing row has a red cell that names the limit it exceeded.
+
+The Report tab of the dashboard lists the faults of the session and exports
+them as HTML, JSON or JUnit XML:
+
+![Report tab of the dashboard](docs/img/dashboard-report.png)
 
 ## The control-loop period
 
 The demo controller is a periodic loop: one timer pulse, one sensor read, one
 actuator write per period. A period in which no cycle completed is a deadline
-miss. How short a period a target can keep depends on its timers, so the period
-is a setting, not a constant:
+miss. The period is set with `controller -p <ms>` (default 10 ms) and comes from
+`deadline.period_ms` in the system map, which `faultline deploy` hands to the
+controller. A run refuses a target whose loop runs at another period than the
+system map declares.
 
-- `controller -p <ms>` on the target (default 10 ms, i.e. 100 Hz);
-- `deadline.period_ms` in the system map, which `faultline deploy` hands to
-  the controller. A run refuses a target whose loop runs at another period
-  than the system map declares.
+`examples/demo.system.yaml` uses 100 ms, the shortest period the test VM keeps.
+Measured there with no fault injected, three runs of 30 s per period:
 
-`examples/demo.system.yaml` uses **100 ms**, because that is the shortest
-period the test virtual machine keeps. Measured there, idle, no fault injected:
-
-| Period | Controller: missed periods, idle (3 runs of 30 s) | Timer alone (`fljitter`): periods without a pulse |
-|--------|---------------------------------------------------|---------------------------------------------------|
+| Period | Controller: missed periods | Timer alone (`fljitter`): periods without a pulse |
+|--------|----------------------------|---------------------------------------------------|
 | 10 ms | 20.63 %, 3.83 %, 34.33 % | 5.78 %, 3.58 %, 33.70 % |
 | 20 ms | 3.75 %, 3.03 %, 4.45 % | 7.01 %, 1.13 %, 3.37 % |
 | 50 ms | 0.00 %, 0.00 %, 2.13 % | 0.17 %, 0.00 %, 1.49 % |
-| **100 ms** | **0.00 %, 0.00 %, 0.00 %** | 0.00 %, 0.00 %, 0.00 % |
+| 100 ms | 0.00 %, 0.00 %, 0.00 % | 0.00 %, 0.00 %, 0.00 % |
 
-`examples/demo-100hz.system.yaml` is the same system at 10 ms, for hardware or
-any target with precise timers:
+`examples/demo-100hz.system.yaml` is the same system at 10 ms, for hardware:
 
 ```
-npx faultline doctor --system examples/demo-100hz.system.yaml --target <target-ip>
 npx faultline deploy --system examples/demo-100hz.system.yaml --target <target-ip>
 npx faultline run examples/kill-sensor-100hz.scenario.yaml --target <target-ip>
 ```
 
-`faultline doctor` repeats the timer measurement (5 s per period by default,
-`--timer-seconds 30` for a longer one) and tells you which period to use:
+`faultline doctor` repeats the timer measurement, 5 s per period by default:
 
 ```
 [ ok ] Target timer precision: suggested control-loop period: 50 ms or longer; system "demo" declares 100 ms: ok
@@ -186,10 +178,10 @@ npx faultline run examples/kill-sensor-100hz.scenario.yaml --target <target-ip>
          (5 s per period. Timer quality of a virtual machine changes over time: repeat, or use --timer-seconds 30.)
 ```
 
-(That 5 s sample was kinder to 50 ms than the 30 s runs in the table, which is
-why the demo uses 100 ms.)
+That 5 s sample was kinder to 50 ms than the 30 s runs in the table;
+`--timer-seconds 30` gives the longer measurement.
 
-## Describing your own system
+## Your own system
 
 ```yaml
 # my.system.yaml
@@ -212,40 +204,19 @@ steps:
     target: my_driver
 ```
 
-The codelab walks through this with a driver you build yourself:
-**[Fault-test your own QNX resource manager in 15 minutes](docs/codelab.md)**.
+[docs/codelab.md](docs/codelab.md) goes through this with a resource manager
+written from scratch: build it with `qcc`, watch the run fail because nothing
+restarts it, add a supervisor, get a passing run with a number.
 
-## How FaultLine uses QNX
+## Documentation
 
-| QNX mechanism | File | Function | What to look at |
-|---------------|------|----------|-----------------|
-| Process-manager events as pulses: `procmgr_event_notify_add()`, `MsgRegisterEvent()`, `PROCMGR_EVENT_PROCESS_DEATH` / `_PROCESS_CREATE` / `_PATHSPACE` | `target/faultd/probes.c` | `subscribe`, `probes_start`, `monitor` | `"cause":"death"`, `"pathspace"`, `"create"` in the agent's `probe` events |
-| Pulse priorities to order events before the safety-net poll; one-shot re-armed timer | `target/faultd/probes.c` | `subscribe`, `arm_poll`, `monitor` | `node scripts/probe-causes.mjs --target <ip>`: share of detections made by events |
-| Kernel timeouts on message passing: `TimerTimeout()` | `target/faultd/probes.c`, `target/demo/controller.c` | `eval_path`, `bound_next_call` | a hung driver turns "unhealthy" instead of blocking the agent or the loop |
-| Server identity of a connection: `ConnectServerInfo()` | `target/faultd/probes.c` | `eval_path` | the new `pid` in `probe` / `recovered` events |
-| Process filesystem: `/proc/<pid>/ctl` with `DCMD_PROC_TIDSTATUS`, `/proc/<pid>/exefile` | `target/faultd/procs.c` | `procs_threads`, `procs_name` | `LIST` and `BLOCKED` replies (thread states, blocked-on pid) |
-| Per-CPU threads with `ThreadCtl(_NTO_TCTL_RUNMASK)`, bounded by `ClockCycles()` | `target/faultd/faults.c` | `hog_main`, `fault_cpu_starve` | `fault` / `fault_end` events of `cpu-starve` |
-| Resource manager framework: `dispatch_create`, `iofunc_func_init`, `resmgr_attach`, `dispatch_block`, custom `devctl` | `target/demo/sensor_drv.c`, `target/demo/actuator_drv.c`, `examples/codelab/mydrv.c` | `main`, `io_read`, `io_write`, `io_devctl` | `cat /dev/faultline/sensor` on the target |
-| Timer pulses for a periodic loop: `timer_create()` + `SIGEV_PULSE_INIT`, `MsgReceivePulse()` | `target/demo/controller.c` | `main` | `bin/flstat` on the target: cycles, misses, latency |
-| Death notification and restart: `PROCMGR_EVENT_PROCESS_DEATH` pulse, `waitpid()`, `posix_spawnattr_setschedparam()` | `target/demo/supervisor.c` | `main`, `reap_and_restart`, `spawn_child` | `log/supervisor.log` on the target: "restarted as pid ... in ... ms" |
-| Shared memory objects for lock-free status: `shm_open()`, `/dev/shmem` | `target/common/fl_status.c` | `fl_status_map_rw`, `fl_ctrl_snapshot` | `STATS` reply of the agent |
-| Timer precision of the platform | `target/tools/fljitter.c` | `main` | `faultline doctor`: "Target timer precision" |
-| Cross toolchain: `qcc -Vgcc_ntox86_64`, `-Wall -Wextra -Werror` | `target/Makefile`, `scripts/build-target.mjs`, `scripts/qnx-env.mjs` | - | `faultline deploy` output |
-
-More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (how a recovery is
-measured, with a timeline), [docs/PROTOCOL.md](docs/PROTOCOL.md) (the agent's
-wire protocol with recorded sessions), [docs/DECISIONS.md](docs/DECISIONS.md)
-(why things are the way they are).
-
-## Repository layout
-
-```
-target/   C sources for the QNX target (qcc): faultd agent, demo system, tools
-host/     TypeScript: core (runner, reports), cli (faultline), dashboard (React)
-scripts/  build, deploy and helper scripts (plain Node, no dependencies)
-examples/ system maps, scenarios, and the codelab driver
-docs/     architecture, protocol, codelab, decisions, status
-```
+| File | Content |
+|------|---------|
+| [docs/codelab.md](docs/codelab.md) | Tutorial: fault-test your own resource manager |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Agent, demo system, host tools; how a recovery is measured |
+| [docs/PROTOCOL.md](docs/PROTOCOL.md) | Wire protocol of the agent, with recorded sessions |
+| [docs/STATUS.md](docs/STATUS.md) | Tested configuration, recorded runs, known limitations |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Engineering decisions and the measurements behind them |
 
 ## Development
 
@@ -253,35 +224,41 @@ docs/     architecture, protocol, codelab, decisions, status
 npm run typecheck                  # TypeScript, strict
 npm run lint
 npm test                           # unit tests of the host core
-node scripts/build-target.mjs      # target build only
-npx faultline serve --simulate     # dashboard without a target (development mode)
+node scripts/build-target.mjs      # target build, needs the QNX SDP
+npx faultline serve --simulate     # dashboard without a target
 ```
 
-`--simulate` replaces the target with a built-in simulator that invents its
-numbers. It exists so that the UI can be worked on without a QNX system; the
-dashboard labels it clearly, and nothing it shows is a measurement.
+CI (GitHub Actions) runs typecheck, lint and the host unit tests. The target
+build is not part of CI because it needs the QNX SDP.
+
+`--simulate` replaces the target with an in-process simulator that invents its
+numbers, so that the UI can be worked on without a QNX system. The dashboard
+labels that mode, and nothing it shows is a measurement.
+
+```
+target/    C sources for the QNX target: faultd agent, demo system, tools
+host/      TypeScript: core (runner, reports), cli (faultline), dashboard (React)
+scripts/   build, deploy and helper scripts (plain Node, no dependencies)
+examples/  system maps, scenarios, the codelab driver
+docs/      documentation
+```
 
 ## Limitations
 
-- **The numbers here come from a virtual machine.** The test VM runs in
-  VirtualBox on a Hyper-V host, where guest timers are coarse: a 10 ms loop
-  misses 4-34 % of its periods with no fault injected (table above), which is
-  why the bundled demo runs its loop at 100 ms there. Recovery times of the
-  same fault range from 5 ms to 80 ms between runs. FaultLine reports deadline
-  misses relative to a baseline measured before each fault, and
-  `faultline doctor` measures the timer and suggests a period, but none of the
-  figures in this repository are hard real-time figures. The 10 ms variant of
-  the demo has only been run on this VM, where it is noisy; it has not been
-  run on hardware.
-- The agent needs root on the target.
-- A `process` probe only knows that a process exists; use a `path` probe for
-  anything that serves a path.
-- `slow-reply` needs a driver that implements the test hook (the demo sensor
-  driver does).
-- The High Availability Manager (HAM) is not part of the SDP installation this
-  was built with, so FaultLine brings its own minimal supervisor for the demo
-  and does not use HAM.
-- One client at a time talks to the agent.
+- Every number in this repository comes from a virtual machine: VirtualBox on a
+  Hyper-V host, where guest timers are coarse. A 10 ms loop misses 4-34 % of
+  its periods there with no fault injected, so the demo runs its loop at
+  100 ms. Recovery times of the same fault range from 5 ms to 80 ms between
+  runs. None of the figures are hard real-time figures.
+- The 10 ms variant of the demo has only been run on that VM.
+- The agent needs root on the target, and serves one client at a time.
+- A `process` probe only knows that a process exists. A hang of a plain
+  process is reported because the agent stopped the process itself, not
+  because something detected it.
+- `slow-reply` needs a driver that implements the test hook.
+- The High Availability Manager is not part of the SDP installation this was
+  built with; the demo brings its own supervisor and FaultLine does not use
+  HAM.
 
 ## Licence
 
