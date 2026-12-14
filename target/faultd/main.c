@@ -165,11 +165,13 @@ static void cmd_stats(void)
     sb_init(&sb);
     sb_printf(&sb,
               "{\"type\":\"stats\",\"t\":%llu,\"pid\":%d,\"generation\":%u,\"period_us\":%llu,"
+              "\"start_t\":%llu,"
               "\"cycles\":%llu,\"missed\":%llu,\"io_errors\":%llu,\"last_errno\":%d,"
               "\"last_latency_us\":%llu,\"max_latency_us\":%llu,\"last_cycle_t\":%llu,"
               "\"last_miss_t\":%llu",
               (unsigned long long)fl_now_ns(), (int)c.pid, (unsigned)c.generation,
-              (unsigned long long)(c.period_ns / 1000u), (unsigned long long)c.cycles,
+              (unsigned long long)(c.period_ns / 1000u), (unsigned long long)c.start_ns,
+              (unsigned long long)c.cycles,
               (unsigned long long)c.missed, (unsigned long long)c.io_errors, (int)c.last_errno,
               (unsigned long long)(c.last_latency_ns / 1000u),
               (unsigned long long)(c.max_latency_ns / 1000u),
