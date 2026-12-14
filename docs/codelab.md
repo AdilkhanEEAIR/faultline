@@ -45,7 +45,9 @@ npx faultline doctor --target <target-ip>
 
 `deploy` cross-compiles the agent `faultd` (and the bundled demo system) with
 `qcc`, copies it to `/data/faultline` and starts it. `doctor` should end with
-`Ready.`; a warning about timer precision is normal on a virtual machine.
+`Ready.` It also measures the target's timer and suggests a control-loop
+period; that matters for the bundled demo system (see the README), not for the
+driver you are about to write, which has no periodic loop.
 
 The agent is the only FaultLine piece that runs on the target. It injects the
 faults and takes all timestamps there, so no measurement ever includes the

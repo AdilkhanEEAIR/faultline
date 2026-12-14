@@ -7,7 +7,7 @@ systems. It deliberately breaks a running QNX system, measures how it recovers
 on the target's own clock, and reports whether each component met its recovery
 budget. One exit code makes the result usable in CI.
 
-![FaultLine dashboard after killing a driver on a QNX 8.0 target](docs/img/dashboard-live.png)
+![FaultLine dashboard after killing one driver and hanging another on a QNX 8.0 target](docs/img/dashboard-live.png)
 
 QNX's central promise is microkernel fault isolation: a crashed user-space
 driver can be restarted without taking the system down. Teams usually *assume*
@@ -41,10 +41,12 @@ on QNX.
 
 ![Blast-radius heat map of the demo system](docs/img/dashboard-campaign.png)
 
-*A campaign on the demo system: every kill is recovered within budget, but a
-driver that hangs for 200 ms costs the control loop 20-34 periods, because
-nothing detects a hang. That is a finding about the system, produced by the
-tool.*
+*A campaign on the demo system with 500 ms hangs
+(`faultline campaign examples/demo.system.yaml --hang-ms 500`): every kill is
+recovered within budget and costs the control loop at most one period, but a component
+that hangs for 500 ms costs it 4-5 periods against a limit of 2, because
+nothing detects a hang. With the default 200 ms hangs the same system stays
+inside every limit (1-2 periods per hang).*
 
 ## Requirements
 
@@ -86,19 +88,19 @@ npx faultline run examples/kill-sensor.scenario.yaml --target <target-ip>
   `/data/faultline` over SSH, and starts the demo system and the agent. The
   scripts set up the QNX toolchain environment themselves; there is no need to
   source `qnxsdp-env` first.
-- `doctor` checks Node, the toolchain, SSH, the agent, and the timer precision
-  of the target.
+- `doctor` checks Node, the toolchain, SSH and the agent, measures the timer
+  precision of the target and suggests a control-loop period it can keep.
 - `run` executes a scenario. Output of a real run on the tested configuration:
 
 ```
 FaultLine 0.1.0: scenario "kill-sensor" on system "demo"
 step 1/1: kill sensor_drv
-  PASS  recovered_within_ms: sensor_drv healthy again 15.246 ms after the fault (budget 100 ms)
-  PASS  missed_deadlines_max: 5 missed in 520.747 ms, 2.6 expected from the baseline (5 in 996.283 ms): 2 attributed to the fault (max 15)
+  PASS  recovered_within_ms: sensor_drv healthy again 40.93 ms after the fault (budget 100 ms)
+  PASS  missed_deadlines_max: 1 missed in 547.013 ms, 0 expected from the baseline (0 in 995.961 ms): 1 attributed to the fault (max 2)
 
   #  fault  target      recovery  budget  excess misses  verdict
   -  -----  ----------  --------  ------  -------------  -------
-  1  kill   sensor_drv  15.2 ms   100 ms  2 (of 5)       PASS
+  1  kill   sensor_drv  40.9 ms   100 ms  1 (of 1)       PASS
 
 Result: PASS (1/1 steps met their budgets) on QNX 8.0.0
 Reports: reports/kill-sensor.json  reports/kill-sensor.html  reports/kill-sensor.junit.xml
@@ -121,8 +123,8 @@ exports it as HTML, JSON or JUnit XML:
 
 | Command | What it does |
 |---------|--------------|
-| `faultline doctor --target <ip>` | Checks the toolchain, the target, the agent and the target's timer precision. |
-| `faultline deploy --target <ip>` | Builds with `qcc`, copies over SSH, (re)starts the demo system and the agent. |
+| `faultline doctor --target <ip>` | Checks the toolchain, the target and the agent; measures the target's timer at 10, 20, 50 and 100 ms and suggests the shortest control-loop period it keeps. |
+| `faultline deploy --target <ip>` | Builds with `qcc`, copies over SSH, (re)starts the demo system and the agent. The demo control loop runs with the period of the system map (`--system <file>`, default `examples/demo.system.yaml`). |
 | `faultline run <scenario.yaml> --target <ip>` | Runs a scenario; prints verdicts; writes JSON, HTML and JUnit reports to `reports/`. |
 | `faultline campaign <system.yaml> --target <ip>` | Kills and hangs every component in turn; prints the blast-radius matrix; writes reports. |
 | `faultline serve --target <ip>` | Starts the dashboard on `http://127.0.0.1:8080/`. `--system <file>` shows your own system, `--campaign <file>` loads a campaign result. |
@@ -139,6 +141,52 @@ exports it as HTML, JSON or JUnit XML:
 | `slow-reply` | `fault: slow-reply`, `target`, `delay_ms`, `count` | The driver delays its next replies. **This uses a test hook of the bundled demo driver** (`FL_DCMD_SENSOR_SLOW_REPLY` in `target/common/fl_common.h`); it is not a QNX facility, and a driver without the hook rejects it. |
 
 Example scenarios for each are in [examples/](examples).
+
+## The control-loop period
+
+The demo controller is a periodic loop: one timer pulse, one sensor read, one
+actuator write per period. A period in which no cycle completed is a deadline
+miss. How short a period a target can keep depends on its timers, so the period
+is a setting, not a constant:
+
+- `controller -p <ms>` on the target (default 10 ms, i.e. 100 Hz);
+- `deadline.period_ms` in the system map, which `faultline deploy` hands to
+  the controller. A run refuses a target whose loop runs at another period
+  than the system map declares.
+
+`examples/demo.system.yaml` uses **100 ms**, because that is the shortest
+period the test virtual machine keeps. Measured there, idle, no fault injected:
+
+| Period | Controller: missed periods, idle (3 runs of 30 s) | Timer alone (`fljitter`): periods without a pulse |
+|--------|---------------------------------------------------|---------------------------------------------------|
+| 10 ms | 20.63 %, 3.83 %, 34.33 % | 5.78 %, 3.58 %, 33.70 % |
+| 20 ms | 3.75 %, 3.03 %, 4.45 % | 7.01 %, 1.13 %, 3.37 % |
+| 50 ms | 0.00 %, 0.00 %, 2.13 % | 0.17 %, 0.00 %, 1.49 % |
+| **100 ms** | **0.00 %, 0.00 %, 0.00 %** | 0.00 %, 0.00 %, 0.00 % |
+
+`examples/demo-100hz.system.yaml` is the same system at 10 ms, for hardware or
+any target with precise timers:
+
+```
+npx faultline doctor --system examples/demo-100hz.system.yaml --target <target-ip>
+npx faultline deploy --system examples/demo-100hz.system.yaml --target <target-ip>
+npx faultline run examples/kill-sensor-100hz.scenario.yaml --target <target-ip>
+```
+
+`faultline doctor` repeats the timer measurement (5 s per period by default,
+`--timer-seconds 30` for a longer one) and tells you which period to use:
+
+```
+[ ok ] Target timer precision: suggested control-loop period: 50 ms or longer; system "demo" declares 100 ms: ok
+          10 ms timer: 373 of 854 periods without a pulse (43.68 %), drift 3541 ms
+          20 ms timer: 49 of 279 periods without a pulse (17.56 %), drift 599 ms
+          50 ms timer: 0 of 100 periods without a pulse (0.00 %), drift 1 ms   <- shortest period kept
+         100 ms timer: 0 of 50 periods without a pulse (0.00 %), drift 5 ms
+         (5 s per period. Timer quality of a virtual machine changes over time: repeat, or use --timer-seconds 30.)
+```
+
+(That 5 s sample was kinder to 50 ms than the 30 s runs in the table, which is
+why the demo uses 100 ms.)
 
 ## Describing your own system
 
@@ -215,12 +263,15 @@ dashboard labels it clearly, and nothing it shows is a measurement.
 ## Limitations
 
 - **The numbers here come from a virtual machine.** The test VM runs in
-  VirtualBox on a Hyper-V host, where guest timers are coarse (10 ms timer
-  pulses arrive up to 20 ms late and more). The idle demo loop therefore
-  already misses deadlines, and recovery times of the same fault range from
-  5 ms to 60 ms. FaultLine reports deadline misses relative to a baseline
-  measured before each fault, and `faultline doctor` warns about such targets,
-  but none of the figures in this repository are hard real-time figures.
+  VirtualBox on a Hyper-V host, where guest timers are coarse: a 10 ms loop
+  misses 4-34 % of its periods with no fault injected (table above), which is
+  why the bundled demo runs its loop at 100 ms there. Recovery times of the
+  same fault range from 5 ms to 80 ms between runs. FaultLine reports deadline
+  misses relative to a baseline measured before each fault, and
+  `faultline doctor` measures the timer and suggests a period, but none of the
+  figures in this repository are hard real-time figures. The 10 ms variant of
+  the demo has only been run on this VM, where it is noisy; it has not been
+  run on hardware.
 - The agent needs root on the target.
 - A `process` probe only knows that a process exists; use a `path` probe for
   anything that serves a path.

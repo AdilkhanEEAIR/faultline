@@ -22,7 +22,7 @@ port **7070** and serves one client at a time.
 | `WATCH <name> <process> process` | `probe`, then `ok` | Watch a plain process: healthy when a process named `<process>` exists. |
 | `UNWATCH` | `ok` | Forget all watched components. |
 | `LIST` | `procs` | Every process with its threads: priority, state, and for blocked threads the server pid / channel they are blocked on. |
-| `STATS` | `stats` | Counters of the control loop and of the supervisor (read from their shared-memory status blocks). |
+| `STATS` | `stats` | Counters of the control loop and of the supervisor (read from their shared-memory status blocks). `period_us` is the period the loop actually runs at; the host tools compare it with `deadline.period_ms` of the system map and refuse to run on a mismatch. |
 | `BLOCKED <name>` | `blocked` | Which watched components have a thread SEND- or REPLY-blocked on `<name>` right now. |
 | `FAULT kill <name>` | `fault` | `SIGKILL` the watched component `<name>`, or the process with that name. |
 | `FAULT hang <name> <ms>` | `fault` | `SIGSTOP` the component, `SIGCONT` after `<ms>` (1..5000). One hang at a time. |
@@ -91,7 +91,9 @@ supervisor can replace a driver between two looks of the agent.
 ## Example session
 
 Recorded against the bundled demo system on a QNX 8.0.0 x86_64 virtual machine
-(VirtualBox on a Windows host). The numbers are from a VM with coarse timers;
+(VirtualBox on a Windows host). Both sessions in this file were recorded while
+the demo control loop still ran at its 10 ms default; the protocol is the same
+at any period, and none of the lines shown depends on it. The numbers are from a VM with coarse timers;
 they illustrate the protocol and are not hard real-time figures.
 
 ```

@@ -47,13 +47,15 @@ FaultLine is a fault-injection and recovery-verification tool for QNX 8.0.
   event log with target timestamps, the campaign heat map and the report.
 - It works on **any QNX system** described in a small YAML system map
   (components, health probes, budgets). A bundled demo system (two resource
-  managers, a 100 Hz control loop, a supervisor) gives it something realistic
+  managers, a periodic control loop, a supervisor) gives it something realistic
   to break out of the box.
 
-On our demo system the campaign found something we had not planned: every kill
-is recovered inside its budget, but a driver that hangs for 200 ms costs the
-control loop 20 to 34 periods, because nothing detects a hang. The tool
-produced a real design finding on its first full run.
+On our demo system the campaign makes the blast radius plain: every kill is
+recovered inside its budget (11 to 80 ms in the recorded runs) and costs the
+control loop at most one period, but a component that hangs for 500 ms costs
+it 4 to 5 periods against a limit of 2, because nothing detects a hang. A
+200 ms hang stays inside the limit. Those are numbers about the system's
+design, produced by the tool.
 
 ## How we built it
 
@@ -131,10 +133,15 @@ and thread states, which is what makes event-driven measurement possible.
   components kept the monitor busy; slowing the poll to 100 ms and restricting
   it to the components in trouble fixed that.
 - **Our test target has coarse timers.** The VM runs under a host hypervisor
-  that delivers guest timer interrupts late, so the idle control loop already
-  misses deadlines. Instead of hiding that, FaultLine measures a baseline
-  before every fault and reports only the misses in excess of it, and
-  `faultline doctor` measures the target's timer precision and warns.
+  that delivers guest timer interrupts late. At the 10 ms period we started
+  with, the idle control loop missed between 4 % and 34 % of its periods. We
+  measured the controller and the bare timer at 10, 20, 50 and 100 ms (three
+  runs of 30 s each) and made the period a setting: the system map declares
+  it, `faultline deploy` applies it, every run checks it, and
+  `faultline doctor` measures the target's timer and suggests the shortest
+  period it keeps. On our VM that is 100 ms (0 % idle misses in all three
+  runs); the 10 ms variant ships for hardware. FaultLine still measures a
+  baseline before every fault and reports only the misses in excess of it.
 - **A CPU hog can starve the clock that is supposed to stop it.** An
   unbounded busy loop in an early experiment stalled the whole guest for
   minutes. The `cpu-starve` fault is therefore ended by the CPU cycle counter

@@ -22,7 +22,7 @@ host tools that decide **what** to inject and what the measurements mean.
 | dashboard         (host/dashboard)  |    SSH    |   bundled demo (target/demo):             |
 |   React: topology, timeline, log,   | <-------> |     supervisor -> sensor_drv  (resmgr)    |
 |   report, campaign heat map         |  deploy   |                -> actuator_drv (resmgr)   |
-+-------------------------------------+   only    |                -> controller  (100 Hz)    |
++-------------------------------------+   only    |                -> controller  (periodic)  |
                                                   |   ... or any system described by a        |
                                                   |   system map (YAML)                       |
                                                   +-------------------------------------------+
@@ -147,8 +147,9 @@ Something realistic to break, built only from native QNX mechanisms.
   (`dispatch_create`, `iofunc_func_init`, `resmgr_attach`, `dispatch_block`).
   They speak text, so `cat /dev/faultline/sensor` and
   `echo 42 > /dev/faultline/actuator` work.
-- **`controller`**: a 100 Hz loop driven by a timer pulse (`timer_create` with
-  `SIGEV_PULSE_INIT`, `MsgReceivePulse`). Each cycle reads the sensor and writes
+- **`controller`**: a periodic loop driven by a timer pulse (`timer_create` with
+  `SIGEV_PULSE_INIT`, `MsgReceivePulse`). The period is an argument
+  (`controller -p <ms>`, default 10 ms); see "Choosing the period" below. Each cycle reads the sensor and writes
   the actuator. Every `read()`/`write()` is bounded with `TimerTimeout()`,
   descriptors are reopened after an error, and without a fresh sample the loop
   commands a safe value. A period in which no cycle completed is a **deadline
@@ -166,8 +167,36 @@ the recovery.
 The controller and the supervisor publish their counters in shared memory
 objects (`/dev/shmem/faultline_*`, `target/common/fl_status.c`) guarded by a
 sequence counter. Publishing is a few stores and no kernel call; a synchronous
-`MsgSend()` to an observer would leave the 100 Hz loop REPLY-blocked on the
+`MsgSend()` to an observer would leave the control loop REPLY-blocked on the
 tool that is supposed to measure it.
+
+### Choosing the period
+
+A deadline miss is defined on an absolute grid of periods, so a timer that
+fires late, or that loses time for good after firing late, costs periods
+without any fault. Which period a target keeps was measured on the test VM
+(idle, three runs of 30 s per period, the controller and `fljitter` sharing
+each window):
+
+| Period | Controller: missed periods, idle (3 runs of 30 s) | Timer alone (`fljitter`): periods without a pulse |
+|--------|---------------------------------------------------|---------------------------------------------------|
+| 10 ms | 20.63 %, 3.83 %, 34.33 % | 5.78 %, 3.58 %, 33.70 % |
+| 20 ms | 3.75 %, 3.03 %, 4.45 % | 7.01 %, 1.13 %, 3.37 % |
+| 50 ms | 0.00 %, 0.00 %, 2.13 % | 0.17 %, 0.00 %, 1.49 % |
+| **100 ms** | **0.00 %, 0.00 %, 0.00 %** | 0.00 %, 0.00 %, 0.00 % |
+
+`fljitter` counts "periods without a pulse" exactly the way the controller
+counts misses, so its number is the miss rate of a loop that does no work. The
+rule applied: the shortest period with less than 1 % idle misses in all three
+runs. On this VM that is 100 ms, which is what `examples/demo.system.yaml`
+declares; `examples/demo-100hz.system.yaml` keeps the 10 ms variant for
+hardware. The period travels from the system map (`deadline.period_ms`)
+through `faultline deploy` and `supervisor -P` to `controller -p`, the
+controller publishes it in its status block, and every run compares the two
+(`checkLoopPeriod()` in `host/core/src/runner.ts`) so that limits written for
+one period are never applied to another. `faultline doctor` runs `fljitter`
+at 10, 20, 50 and 100 ms and suggests the shortest period that was kept
+together with every longer one.
 
 ## The host side (`host/core`)
 
@@ -224,5 +253,6 @@ reports are the measured ones.
 - Timestamps are 64-bit nanoseconds on the wire but doubles on the host, exact
   up to about 104 days of target uptime.
 - The numbers in this repository come from a virtual machine with coarse
-  timers (VirtualBox on a Hyper-V host). They show that the measurement works;
-  they are not hard real-time figures. See [STATUS.md](STATUS.md).
+  timers (VirtualBox on a Hyper-V host), with the demo loop at a 100 ms period
+  for that reason. They show that the measurement works; they are not hard
+  real-time figures. See [STATUS.md](STATUS.md).
