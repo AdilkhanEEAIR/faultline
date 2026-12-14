@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-14 (Stages 0 and 1 verified on the target; Stage 2 next).
+Last updated: 2026-12-14 (Stages 0, 1 and 2 verified on the target; Stage 3 next).
 
 ## Read this first: timer precision of the test VM
 
@@ -26,6 +26,10 @@ Consequences:
   VM (a low-priority busy loop stalled SSH and the controller for minutes and
   the VM had to be restarted). The `cpu-starve` fault (Stage 5) must be designed
   and tested with very short, bounded bursts here.
+- Cross-CPU wake-ups and `/proc` reads are slow on this VM too (a full scan of
+  `/proc` took about 160 ms). The agent therefore reacts to process-manager
+  pulses and avoids scanning; a recovery measured here (roughly 10-45 ms for a
+  killed driver) is dominated by the VM, not by QNX or the demo code.
 - Plan: FaultLine measures a **baseline** before each fault and reports misses
   in excess of it, and `faultline doctor` runs `fljitter` and warns when the
   target's timer is too coarse for the configured deadlines.
@@ -48,6 +52,9 @@ virtualized; numbers are not hard real-time figures.
 | 1 | `controller` runs its 100 Hz pulse-driven loop and publishes counters | pass |
 | 1 | `supervisor` restarts a killed driver; the controller keeps running | pass (restart in 0.9-4 ms after the death pulse) |
 | 1 | zero deadline misses when idle | **not met on this VM** (see above) |
+| 2 | `faultd` answers `HELLO`, `PING`, `WATCH`, `LIST`, `STATS` over TCP from the Windows host | pass |
+| 2 | `FAULT kill sensor_drv` from a raw TCP client returns the fault event, the unhealthy probe, the healthy probe and a measured recovery time | pass (recorded session in [PROTOCOL.md](PROTOCOL.md)) |
+| 2 | probes are driven by process-manager pulses (`death`, `create`, `pathspace`), with polling only as a safety net | pass |
 
 ### Stage 0 evidence
 
@@ -111,7 +118,7 @@ the new driver instance (its sequence numbers restart from zero). The
 
 ## In progress
 
-- Stage 2 - agent `faultd` and the wire protocol.
+- Stage 3 - host CLI (`doctor`, `deploy`, `run`), reports, exit codes, unit tests.
 
 ## Blocked
 
@@ -119,8 +126,11 @@ the new driver instance (its sequence numbers restart from zero). The
 
 ## Next step
 
-- `faultd` with `HELLO`, `LIST`, `STATS`, `FAULT kill`, health probes and
-  target-side timestamps; acceptance from a raw TCP client on the host.
+- TypeScript workspace under `host/`: protocol client, scenario runner with
+  baseline-aware verdicts, JSON / HTML / JUnit reports, then
+  `faultline run examples/kill-sensor.scenario.yaml --target <ip>`.
+- Later stages to keep in mind: a heartbeat probe for the controller (a stopped
+  process still "exists"), and very short bounded bursts for `cpu-starve`.
 
 ## Findings about this install
 
@@ -128,6 +138,10 @@ the new driver instance (its sequence numbers restart from zero). The
   (no `ham` binary, no `<ha/ham.h>`), so FaultLine does not use or claim it.
 - `<sys/iofunc.h>` must be included before `<sys/dispatch.h>` in a resource
   manager, otherwise the OCB type stays `void`.
+- A running executable cannot be overwritten on the target; the deploy script
+  stages binaries and installs them after stopping the old processes.
+- With `SIGEV_MAKE_UPDATEABLE`, `PROCMGR_EVENT_PROCESS_CREATE` pulses carry the
+  pid of the new process as well.
 - QNX 8 requires `MsgRegisterEvent()` for the event passed to
   `procmgr_event_notify_add()`; with `SIGEV_MAKE_UPDATEABLE` the pulse value
   carries the pid of the dead process.

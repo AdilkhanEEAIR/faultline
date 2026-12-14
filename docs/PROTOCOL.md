@@ -33,7 +33,7 @@ Anything else is answered with `{"type":"error","cmd":"...","message":"..."}`.
 `probe` - the health of a watched component changed.
 
 ```json
-{"type":"probe","target":"sensor_drv","healthy":false,"pid":0,"cause":"poll","t":624284169036}
+{"type":"probe","target":"sensor_drv","healthy":false,"pid":0,"cause":"poll","t":685319253995}
 ```
 
 `cause` says what made the agent look: `init` (the `WATCH` itself), `death`,
@@ -44,8 +44,7 @@ Anything else is answered with `{"type":"error","cmd":"...","message":"..."}`.
 `recovered` - a component hit by a fault is healthy again.
 
 ```json
-{"type":"recovered","id":1,"target":"sensor_drv","old_pid":2076693,"pid":2293762,
- "fault_t":624282607587,"death_t":624287151670,"t":624308472730,"recovery_ns":25865143}
+{"type":"recovered","id":1,"target":"sensor_drv","old_pid":2510850,"pid":2539541,"fault_t":685317711050,"death_t":685324014466,"t":685339896338,"recovery_ns":22185288}
 ```
 
 - `recovery_ns = t - fault_t`: from the instant before the fault was injected to
@@ -67,30 +66,30 @@ they illustrate the protocol and are not hard real-time figures.
 
 ```
 > HELLO
-< {"type":"hello","agent":"faultd","version":"0.1.0","protocol":1,"os":"QNX","qnx":"8.0.0","machine":"x86pc","host":"noname","t":425879706038}
+< {"type":"hello","agent":"faultd","version":"0.1.0","protocol":1,"os":"QNX","qnx":"8.0.0","machine":"x86pc","host":"noname","t":684862528420}
 > WATCH sensor_drv sensor_drv path /dev/faultline/sensor
-< {"type":"probe","target":"sensor_drv","healthy":true,"pid":2076693,"cause":"init","t":624130511543}
+< {"type":"probe","target":"sensor_drv","healthy":true,"pid":2510850,"cause":"init","t":685013859473}
 < {"type":"ok","cmd":"WATCH","target":"sensor_drv"}
 > WATCH controller controller process
-< {"type":"probe","target":"controller","healthy":true,"pid":2072599,"cause":"init","t":624232269686}
+< {"type":"probe","target":"controller","healthy":true,"pid":2514973,"cause":"init","t":685182070734}
 < {"type":"ok","cmd":"WATCH","target":"controller"}
 > FAULT kill sensor_drv
-< {"type":"fault","id":1,"kind":"kill","target":"sensor_drv","process":"sensor_drv","pid":2076693,"t":624282607587}
-< {"type":"probe","target":"sensor_drv","healthy":false,"pid":0,"cause":"poll","t":624284169036}
-< {"type":"probe","target":"sensor_drv","healthy":true,"pid":2293762,"cause":"pathspace","t":624308472730}
-< {"type":"recovered","id":1,"target":"sensor_drv","old_pid":2076693,"pid":2293762,"fault_t":624282607587,"death_t":624287151670,"t":624308472730,"recovery_ns":25865143}
+< {"type":"fault","id":1,"kind":"kill","target":"sensor_drv","process":"sensor_drv","pid":2510850,"t":685317711050}
+< {"type":"probe","target":"sensor_drv","healthy":false,"pid":0,"cause":"poll","t":685319253995}
+< {"type":"probe","target":"sensor_drv","healthy":true,"pid":2539541,"cause":"pathspace","t":685339896338}
+< {"type":"recovered","id":1,"target":"sensor_drv","old_pid":2510850,"pid":2539541,"fault_t":685317711050,"death_t":685324014466,"t":685339896338,"recovery_ns":22185288}
 > FAULT kill controller
-< {"type":"fault","id":2,"kind":"kill","target":"controller","process":"controller","pid":2072599,"t":625033570049}
-< {"type":"probe","target":"controller","healthy":false,"pid":0,"cause":"death","t":625034347680}
-< {"type":"probe","target":"controller","healthy":true,"pid":2301973,"cause":"create","t":625043206317}
-< {"type":"recovered","id":2,"target":"controller","old_pid":2072599,"pid":2301973,"fault_t":625033570049,"death_t":625034347680,"t":625043206317,"recovery_ns":9636268}
+< {"type":"fault","id":2,"kind":"kill","target":"controller","process":"controller","pid":2514973,"t":686065917083}
+< {"type":"probe","target":"controller","healthy":false,"pid":0,"cause":"death","t":686073865562}
+< {"type":"probe","target":"controller","healthy":true,"pid":2543618,"cause":"create","t":686093273826}
+< {"type":"recovered","id":2,"target":"controller","old_pid":2514973,"pid":2543618,"fault_t":686065917083,"death_t":686073865562,"t":686093273826,"recovery_ns":27356743}
 > FAULT kill nosuchproc
 < {"type":"error","cmd":"FAULT","message":"target process is not running"}
 ```
 
-Reading the first fault: the driver was killed at `fault_t`; 4.5 ms later the
+Reading the first fault: the driver was killed at `fault_t`; 6.3 ms later the
 process manager reported it dead; the supervisor spawned a replacement; and
-25.9 ms after the fault the new driver had attached `/dev/faultline/sensor`
+22.2 ms after the fault the new driver had attached `/dev/faultline/sensor`
 again and answered the agent's probe (`cause: pathspace` - the agent looked
 because the pathname space changed, not because a timer expired).
 
