@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-15 (after the control-loop period review). **All stages (0-7) are
+Last updated: 2026-12-15 (after the Campaign tab review). **All stages (0-7) are
 built and verified on the target. The repository is in a submittable state.** What is left can only be
 done by the owner (see the end of this file).
 
@@ -18,7 +18,60 @@ done by the owner (see the end of this file).
 | 7 | README, ARCHITECTURE, codelab, video script, Devpost text | done; README and codelab followed start to finish on this machine |
 
 Quality gates at the last commit: target build with `-Wall -Wextra -Werror`
-clean; `npm run typecheck`, `npm run lint`, `npm test` (16 tests) pass.
+clean; `npm run typecheck`, `npm run lint`, `npm test` (17 tests) pass.
+
+## Review of 2026-12-15: the Campaign tab
+
+Two defects, both visible in the previous campaign screenshot, fixed and
+checked on the target with a `--hang-ms 500` campaign:
+
+1. **The header said "hangs (200 ms)" for a 500 ms campaign.** The text was a
+   constant. It now describes the campaign that is shown, from its own rows
+   ("Every component was killed and then hung for 500 ms in turn"), and the
+   button repeats that campaign ("Run again (500 ms hangs)"). Before any
+   campaign it still describes the default 200 ms run.
+2. **The row "hang controller" was FAIL with no cell saying why.** The deadline
+   check was only ever shown in the control loop's cell when the loop was a
+   bystander. When the loop is the faulted component itself, its own cell now
+   carries both facts, in the colour of a violation:
+   `0.3 ms, 4 missed (limit 2)`. Cells of bystander rows name the limit too
+   when it is exceeded (`4 missed (limit 2)`); inside the limit they stay
+   `1 missed`. A recovery over budget is labelled the same way
+   (`<time> ms (budget <n> ms)`), though no recorded run has produced one.
+   A unit test now asserts that a row is FAIL exactly when one of its cells is
+   marked as a violation.
+
+The matrix is built in one place (`cellsFor()` in `host/core/src/campaign.ts`),
+so the CLI table, the dashboard and the HTML report say the same thing. Checked
+in the HTML report of this run (`reports/campaign-demo.html`): the description
+line reads "Every component was killed and then hung for 500 ms in turn", and
+the controller cell of the last row has the violation class, the text
+`0.3 ms, 4 missed (limit 2)` and the tooltip "controller answered again
+0.324 ms after it was released (budget 100 ms); unavailable for 517.069 ms in
+total; 4 deadline misses attributed to the fault (limit 2)".
+
+```
+$ npx faultline campaign examples/demo.system.yaml --hang-ms 500 --target <target-ip>
+  fault                     sensor_drv  actuator_drv  controller                    verdict
+  ------------------------  ----------  ------------  ----------------------------  -------
+  kill sensor_drv           [41.5 ms]   ok            1 missed                      PASS
+  kill actuator_drv         ok          [53.9 ms]     1 missed                      PASS
+  kill controller           ok          ok            [18.1 ms]                     PASS
+  hang sensor_drv 500 ms    [0.2 ms]    ok            4 missed (limit 2)            FAIL
+  hang actuator_drv 500 ms  ok          [0.4 ms]      4 missed (limit 2)            FAIL
+  hang controller 500 ms    ok          ok            [0.3 ms, 4 missed (limit 2)]  FAIL
+  [..] = the faulted component itself (time measured against its budget)
+
+Resilience score: 50% (3/6 faults inside every budget), slowest recovery 53.9 ms (kill actuator_drv)
+Reports: reports/campaign-demo.json  reports/campaign-demo.html  reports/campaign-demo.junit.xml
+Heat map in the dashboard: faultline serve --target <ip> --campaign reports/campaign-demo.json
+(exit code 1)
+```
+
+`docs/img/dashboard-campaign.png` was taken again from this run. Also changed
+while there: the header buttons no longer wrap, and the legend says what the
+outlined cells are. Not changed: "Faults that spread" still counts 2 for this
+run, because a hang of the controller disturbs no *other* component.
 
 ## Review of 2026-12-15: the control-loop period
 

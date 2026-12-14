@@ -44,8 +44,9 @@ on QNX.
 *A campaign on the demo system with 500 ms hangs
 (`faultline campaign examples/demo.system.yaml --hang-ms 500`): every kill is
 recovered within budget and costs the control loop at most one period, but a component
-that hangs for 500 ms costs it 4-5 periods against a limit of 2, because
-nothing detects a hang. With the default 200 ms hangs the same system stays
+that hangs for 500 ms costs it 4 periods against a limit of 2 (5 in another
+recorded run), because nothing detects a hang. Each failing row has a red cell
+that names what was exceeded. With the default 200 ms hangs the same system stays
 inside every limit (1-2 periods per hang).*
 
 ## Requirements
