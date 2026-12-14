@@ -1,0 +1,14 @@
+{
+  "name": "faultline",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FaultLine command-line interface",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "faultline": "./bin/faultline.js"
+  },
+  "dependencies": {
+    "@faultline/core": "0.1.0"
+  }
+}

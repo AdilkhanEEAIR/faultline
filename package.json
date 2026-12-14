@@ -1,15 +1,30 @@
 {
-  "name": "faultline",
+  "name": "faultline-workspace",
   "version": "0.1.0",
   "private": true,
   "description": "Fault-injection and recovery-verification tool for QNX 8.0 systems",
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.18"
   },
+  "workspaces": [
+    "host/core",
+    "host/cli"
+  ],
   "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b && tsc -p host/core/tsconfig.test.json",
+    "lint": "eslint host scripts",
+    "test": "node --test \"host/*/test/*.test.ts\"",
     "build:target": "node scripts/build-target.mjs",
     "deploy:target": "node scripts/deploy-target.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.0.0",
+    "@types/node": "^24.0.0",
+    "eslint": "^9.0.0",
+    "typescript": "~5.9.0",
+    "typescript-eslint": "^8.0.0"
   }
 }

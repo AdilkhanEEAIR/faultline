@@ -1,0 +1,4 @@
+{
+  "files": [],
+  "references": [{ "path": "host/core" }, { "path": "host/cli" }]
+}

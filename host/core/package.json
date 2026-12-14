@@ -1,0 +1,17 @@
+{
+  "name": "@faultline/core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FaultLine core: agent protocol client, scenario runner, reports",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "yaml": "^2.8.0"
+  }
+}
