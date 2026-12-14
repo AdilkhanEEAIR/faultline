@@ -37,6 +37,8 @@ prefix commands that contain a remote path such as `/data/codelab` with
 ## 1. Install FaultLine and put its agent on the target (3 min)
 
 ```
+git clone https://github.com/AdilkhanEEAIR/faultline.git
+cd faultline
 npm install
 npm run build
 npx faultline deploy --target <target-ip>
@@ -102,8 +104,6 @@ hello from mydrv (pid 4005918), read #1
 (exit code 0)
 ```
 
-Your driver is live on QNX.
-
 ## 4. Tell FaultLine about your system (1 min)
 
 FaultLine works on any system that is described in a *system map*. Yours has
@@ -155,7 +155,7 @@ Reports: reports/kill-mydrv.json  reports/kill-mydrv.html  reports/kill-mydrv.ju
 then waited for `/dev/mydrv` to answer again. It never did, because nothing
 restarts it. The microkernel did its part (the rest of the system is fine, you
 can still log in), but recovery is a property of *your* system design, and
-this design has none. This is exactly the assumption FaultLine exists to test.
+this design has none.
 
 Open `reports/kill-mydrv.html` in a browser to see the same result as a report.
 
@@ -264,11 +264,7 @@ ls: /dev/mydrv: No such file or directory
 
 `ls` fails because the driver is gone: that is the expected result here.
 
-## What you did
-
-You built a QNX resource manager, injected two kinds of faults into it on a
-real target, and turned "the driver should come back" into a measured,
-repeatable pass/fail check. From here:
+## Where to go next
 
 - Add your real components to a system map (start from
   [`examples/template.system.yaml`](../examples/template.system.yaml)) and

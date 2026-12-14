@@ -1,8 +1,7 @@
 # Devpost submission text
 
-Category: **Developer Tooling & Host Tools**.
-Paste the sections below into the matching Devpost fields. Replace
-`<repository-url>`, `<video-url>` and `<codelab-url>` first.
+Category: Developer Tooling & Host Tools.
+Text for the Devpost fields. `<video-url>` is still to be filled in.
 
 ---
 
@@ -14,8 +13,7 @@ Prove your QNX system survives a driver crash - with numbers.
 
 Everybody who has worked with QNX knows the pitch: drivers are ordinary
 processes, the microkernel isolates them, so a crashed driver can be restarted
-and the system carries on. It is true, and it is the reason QNX sits in cars
-and medical devices.
+and the system carries on.
 
 But "can be restarted" is a property of the kernel. "Is restarted, fast enough,
 without dragging anything else down" is a property of *your* system: of your
@@ -31,21 +29,21 @@ exit code.
 
 FaultLine is a fault-injection and recovery-verification tool for QNX 8.0.
 
-- A small agent on the target, `faultd`, injects faults: **kill** a process,
-  **hang** it (stop and continue), **starve the CPUs** with a bounded
-  high-priority hog, or make a driver **reply slowly** (a test hook of the
+- A small agent on the target, `faultd`, injects faults: kill a process,
+  hang it (stop and continue), starve the CPUs with a bounded
+  high-priority hog, or make a driver reply slowly (a test hook of the
   bundled demo driver).
 - It measures how long the component was gone, with timestamps taken on the
   target, and how many deadlines a control loop lost because of the fault.
-- Every component has a **recovery budget**. The verdict is PASS or FAIL, and
+- Every component has a recovery budget. The verdict is PASS or FAIL, and
   the CLI exits with 0 or 1, so the check runs in CI. Reports come as JSON,
   JUnit XML and a self-contained HTML page.
-- **Campaign mode** faults every component in turn and draws the *blast
+- Campaign mode faults every component in turn and draws the *blast
   radius*: which fault disturbed which other component.
-- A **web dashboard** shows the live topology with a Kill button on every
+- A web dashboard shows the live topology with a Kill button on every
   node, a timeline of the control loop with fault and recovery markers, the
   event log with target timestamps, the campaign heat map and the report.
-- It works on **any QNX system** described in a small YAML system map
+- It works on any QNX system described in a small YAML system map
   (components, health probes, budgets). A bundled demo system (two resource
   managers, a periodic control loop, a supervisor) gives it something realistic
   to break out of the box.
@@ -59,11 +57,11 @@ design, produced by the tool.
 
 ## How we built it
 
-**Target side: C11, built with `qcc`, no third-party code.** The agent has two
+Target side: C11, built with `qcc`, no third-party code. The agent has two
 threads. One serves a line-based TCP protocol. The other blocks in
 `MsgReceivePulse()` and is woken by the QNX process manager.
 
-**Host side: TypeScript on Node.** A core library (protocol client, scenario
+Host side: TypeScript on Node. A core library (protocol client, scenario
 runner, campaign engine, reports), a CLI, and a React dashboard served by the
 CLI over HTTP and a WebSocket.
 
@@ -73,10 +71,10 @@ each check in `docs/STATUS.md`.
 
 ## How it uses QNX
 
-The interesting part of FaultLine is *how it knows*, and that is QNX all the
-way down. Reviewers can start with these files:
+The measurement is built from QNX mechanisms. Reviewers can start with these
+files:
 
-- **`target/faultd/probes.c`** - `subscribe()`, `monitor()`. The agent does not
+- `target/faultd/probes.c` - `subscribe()`, `monitor()`. The agent does not
   depend on a polling loop to find failures. It registers for process-manager events with
   `procmgr_event_notify_add()` (the sigevents are registered with
   `MsgRegisterEvent()` as QNX 8 requires) and receives them as pulses:
@@ -86,29 +84,29 @@ way down. Reviewers can start with these files:
   path). The second timestamp of a recovery is taken right at that pulse. In
   the agent's output this is visible as `"cause":"death"`, `"pathspace"` or
   `"create"` on every `probe` event.
-- **Pulse priorities** (`subscribe()`, `arm_poll()`): event pulses outrank the
+- Pulse priorities (`subscribe()`, `arm_poll()`): event pulses outrank the
   safety-net polling pulse (100 ms), and QNX delivers pulses in priority order,
   so an event never waits behind polls. Measured over 20 kills each on our
   target: 19 of 20 driver recoveries and 20 of 20 process recoveries were
   timestamped at the event; the poll caught the remaining one.
-- **`eval_path()`** in the same file: the health probe is an `fstat()` on a
+- `eval_path()` in the same file: the health probe is an `fstat()` on a
   descriptor kept open, bounded with `TimerTimeout()`, so a stopped driver
   turns "unhealthy" instead of blocking the agent; `ConnectServerInfo()` tells
   which process serves the path now.
-- **`target/faultd/procs.c`** - `procs_threads()`: thread states through
+- `target/faultd/procs.c` - `procs_threads()`: thread states through
   `/proc/<pid>/ctl` and `DCMD_PROC_TIDSTATUS`. The `BLOCKED` command uses it to
   report which components are SEND- or REPLY-blocked on a hung driver.
-- **`target/faultd/faults.c`** - `fault_cpu_starve()`, `hog_main()`: one
+- `target/faultd/faults.c` - `fault_cpu_starve()`, `hog_main()`: one
   `SCHED_FIFO` thread per CPU pinned with `ThreadCtl(_NTO_TCTL_RUNMASK)`,
   ended by `ClockCycles()` rather than a timer, always below the supervisor's
   priority.
-- **`target/demo/`**: the system under test is native QNX too. Two resource
+- `target/demo/`: the system under test is native QNX too. Two resource
   managers (`sensor_drv.c`, `actuator_drv.c`: `resmgr_attach()`,
   `dispatch_block()`, a custom `devctl`), a control loop driven by timer pulses
   that bounds every I/O call with `TimerTimeout()` (`controller.c`), and a
   supervisor that restarts children on a process-death pulse and sets their
   priorities with `posix_spawnattr` (`supervisor.c`).
-- **`target/common/fl_status.c`**: counters are published through shared
+- `target/common/fl_status.c`: counters are published through shared
   memory objects, because a synchronous `MsgSend()` to the observer would leave
   the control loop REPLY-blocked on the tool that measures it.
 
@@ -124,41 +122,45 @@ and thread states, which is what makes event-driven measurement possible.
 
 ## Challenges we ran into
 
-- **The measuring tool was the slowest part.** In an early version a full scan
-  of `/proc` blocked the agent for about 160 ms on our target, and polling
-  pulses piled up in front of the death pulse. We rebuilt the monitor around
-  events, pulse priorities and a one-shot polling timer. Later we counted how
-  detections were actually made and found the poll still winning most of the
-  time (17 of 20 failures, 6 of 20 recoveries), because probing healthy
-  components kept the monitor busy; slowing the poll to 100 ms and restricting
-  it to the components in trouble fixed that.
-- **Our test target has coarse timers.** The VM runs under a host hypervisor
-  that delivers guest timer interrupts late. At the 10 ms period we started
-  with, the idle control loop missed between 4 % and 34 % of its periods. We
-  measured the controller and the bare timer at 10, 20, 50 and 100 ms (three
-  runs of 30 s each) and made the period a setting: the system map declares
-  it, `faultline deploy` applies it, every run checks it, and
-  `faultline doctor` measures the target's timer and suggests the shortest
-  period it keeps. On our VM that is 100 ms (0 % idle misses in all three
-  runs); the 10 ms variant ships for hardware. FaultLine still measures a
-  baseline before every fault and reports only the misses in excess of it.
-- **A CPU hog can starve the clock that is supposed to stop it.** An
-  unbounded busy loop in an early experiment stalled the whole guest for
-  minutes. The `cpu-starve` fault is therefore ended by the CPU cycle counter
-  instead of a timer, and capped at 200 ms.
-- **QNX 8 details** that cost time: events must be registered with
-  `MsgRegisterEvent()`, `<sys/iofunc.h>` has to be included before
-  `<sys/dispatch.h>`, a running executable cannot be overwritten on deploy.
+The measuring tool was the slowest part. In an early version a full scan of
+`/proc` blocked the agent for about 160 ms on our target, and polling pulses
+piled up in front of the death pulse. We rebuilt the monitor around events,
+pulse priorities and a one-shot polling timer. Later we counted how detections
+were actually made and found the poll still winning most of the time (17 of 20
+failures, 6 of 20 recoveries), because probing healthy components kept the
+monitor busy; slowing the poll to 100 ms and restricting it to the components
+in trouble fixed that.
+
+Our test target has coarse timers. The VM runs under a host hypervisor that
+delivers guest timer interrupts late. At the 10 ms period we started with, the
+idle control loop missed between 4 % and 34 % of its periods. We measured the
+controller and the bare timer at 10, 20, 50 and 100 ms (three runs of 30 s
+each) and made the period a setting: the system map declares it,
+`faultline deploy` applies it, every run checks it, and `faultline doctor`
+measures the target's timer and suggests the shortest period it keeps. On our
+VM that is 100 ms (0 % idle misses in all three runs); the 10 ms variant ships
+for hardware. FaultLine still measures a baseline before every fault and
+reports only the misses above it.
+
+A CPU hog can starve the clock that is supposed to stop it. An unbounded busy
+loop in an early experiment stalled the whole guest for minutes. The
+`cpu-starve` fault is therefore ended by the CPU cycle counter instead of a
+timer, and capped at 200 ms.
+
+QNX 8 details that cost time: events must be registered with
+`MsgRegisterEvent()`, `<sys/iofunc.h>` has to be included before
+`<sys/dispatch.h>`, and a running executable cannot be overwritten on deploy.
 
 ## Accomplishments that we're proud of
 
 - Recovery times taken at the process-manager event instead of at a polling
   tick: 19 of 20 for a driver, 20 of 20 for a process, in our own measurement
   (`scripts/probe-causes.mjs`).
-- A tool that found a real weakness in its own demo system.
-- Honest numbers: every figure in the repository comes from a recorded run on
-  a real QNX 8.0 target, and the documentation says it is a virtual machine.
-- A codelab that takes a reader from an empty file to a fault-tested driver.
+- Every figure in the repository comes from a recorded run on a QNX 8.0
+  target, and the documentation says that the target is a virtual machine.
+- The period of the demo loop was chosen by measurement, and the measurement
+  is in the repository.
+- A codelab that goes from an empty file to a fault-tested driver.
 
 ## What we learned
 
@@ -183,6 +185,6 @@ QNX OS 8.0, QNX SDP 8.0 (`qcc`), C11, TypeScript, Node.js, React, Vite.
 
 ## Links
 
-- Repository: `<repository-url>`
+- Repository: https://github.com/AdilkhanEEAIR/faultline
 - Demo video: `<video-url>`
-- Codelab: `<codelab-url>` (the file `docs/codelab.md` in the repository)
+- Codelab: https://github.com/AdilkhanEEAIR/faultline/blob/main/docs/codelab.md

@@ -1,6 +1,7 @@
 # Decisions
 
-One line of reasoning per decision, newest last.
+Engineering decisions, one row each, oldest first, with the reason or the
+measurement behind each. Where two rows conflict, the later one holds.
 
 | # | Decision | Why |
 |---|----------|-----|
@@ -42,7 +43,7 @@ One line of reasoning per decision, newest last.
 | 36 | The topology view holds a component's worst recent state for 1.2 s. | Recoveries take milliseconds and would be invisible; the hold is presentation only and the measured times are shown unchanged. |
 | 37 | A campaign kills and then hangs (200 ms) every component, with expectations taken from the system map. | Kills test the restart path, hangs test what nobody restarts; on the demo system the hangs are what exposed a real weakness. |
 | 38 | Simulator mode is an in-process `Agent` implementation, shown with a permanent banner, and is used by the unit tests of the live session and the campaign. | UI work must not need a target, and nobody should be able to mistake invented numbers for measurements. |
-| 39 | Demo deadline limit raised from 10 to 15 missed periods per fault. | The VM's jitter comes in bursts; the example a new user runs first must not fail because of the platform. |
+| 39 | Demo deadline limit raised from 10 to 15 missed periods per fault (at the 10 ms period; replaced by row 51 for 100 ms). | The VM's jitter comes in bursts; the example a new user runs first must not fail because of the platform. |
 | 40 | Screenshots in `docs/img` are taken from the real target with a headless browser at 1920x1080. | README images must show measured data, at the resolution the video is recorded in. |
 | 41 | The safety-net poll runs every 100 ms (was 5 ms), and while any component is down or has a fault pending, polls and events evaluate only those components. | Measured over 20 kills of `sensor_drv`: with the 5 ms poll of every component the poll reported 17 of 20 failures and 6 of 20 recoveries first, because probing healthy components kept the monitor busy when the pulses arrived. After the change events report 15 of 20 failures and 19 of 20 recoveries (20 of 20 both ways for a process probe). |
 | 42 | A 5 ms re-check is kept only while a process probe is down and a newly created pid has not been matched by name. | The create pulse can arrive before `/proc/<pid>/exefile` is readable; in the measurement it never was needed (20 of 20 recoveries by `create`), but without it such a case would wait for the 100 ms poll. |

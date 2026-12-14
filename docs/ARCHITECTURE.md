@@ -33,19 +33,19 @@ through the agent's TCP connection.
 
 ## Design rules
 
-1. **Measure on the target.** Every timestamp is `CLOCK_MONOTONIC` read by the
+1. Measure on the target. Every timestamp is `CLOCK_MONOTONIC` read by the
    agent. A recovery time is a difference of two target timestamps, so network
-   latency, the host's scheduler and the host's clock never enter it.
-2. **Events before polling.** The agent learns about failures and recoveries
-   from the QNX process manager. A slow poll (100 ms) remains as a safety net;
-   it is kept out of the way of the events and, measured on the test VM,
-   reported 1 of 20 driver recoveries and none of 20 process recoveries.
-3. **Never disturb what you measure.** Health probes have no side effects on
-   the probed driver, status is published through shared memory, and the agent
-   runs at a priority chosen between the system under test and its supervisor.
-4. **Every fault is bounded.** Whatever the client asks for, the agent caps it.
-5. **Tool, not demo.** Nothing on the host knows the demo system. It is one
-   system map among others.
+   latency and the host's scheduler and clock never enter it.
+2. Take timestamps at events. The agent learns about failures and recoveries
+   from the QNX process manager. A 100 ms poll remains as a safety net; on the
+   test VM it reported 1 of 20 driver recoveries and none of 20 process
+   recoveries.
+3. Do not disturb what is measured. Health probes have no side effects on the
+   probed driver, status is published through shared memory, and the agent
+   runs at a priority between the system under test and its supervisor.
+4. Bound every fault. Whatever the client asks for, the agent caps it.
+5. Nothing on the host knows the demo system. It is one system map among
+   others.
 
 ## The agent (`target/faultd`)
 
@@ -93,18 +93,17 @@ The poll was winning because probing the *healthy* components kept the monitor
 thread busy (one `fstat()` round trip costs milliseconds on that VM), so a
 pulse often arrived while a poll was in progress. The current rules:
 
-- **Slow poll.** The safety-net poll runs every 100 ms.
-- **Pending only.** While any component is down or has a fault pending, the
-  poll (and every event) looks only at those components. An event never waits
-  behind probes of healthy components.
-- **Pulse priorities.** Event pulses are sent at a higher priority than the
-  polling pulse, and QNX delivers pulses in priority order. The polling timer
-  is one-shot and re-armed after each poll, so polls cannot pile up. (Added
-  after a death pulse had waited hundreds of milliseconds behind a backlog of
-  polls.)
-- **Ordering.** A fault is injected while holding the probe lock, so the
-  `fault` line is on the wire before any event it causes, and the fault
-  timestamp is taken immediately before the signal is sent.
+- The safety-net poll runs every 100 ms.
+- While any component is down or has a fault pending, the poll and every
+  event look only at those components, so an event never waits behind probes
+  of healthy ones.
+- Event pulses are sent at a higher priority than the polling pulse, and QNX
+  delivers pulses in priority order. The polling timer is one-shot and re-armed
+  after each poll, so polls cannot pile up. (Added after a death pulse had
+  waited hundreds of milliseconds behind a backlog of polls.)
+- A fault is injected while holding the probe lock, so the `fault` line is on
+  the wire before any event it causes, and the fault timestamp is taken
+  immediately before the signal is sent.
 
 For a process probe (the controller) the same measurement gives 20 of 20 for
 both directions (`death`, `create`). The remaining "down by poll" cases of the
@@ -143,21 +142,15 @@ the thread states of the watched processes with `DCMD_PROC_TIDSTATUS`
 
 Something realistic to break, built only from native QNX mechanisms.
 
-- **`sensor_drv`, `actuator_drv`**: single-threaded resource managers
-  (`dispatch_create`, `iofunc_func_init`, `resmgr_attach`, `dispatch_block`).
-  They speak text, so `cat /dev/faultline/sensor` and
-  `echo 42 > /dev/faultline/actuator` work.
-- **`controller`**: a periodic loop driven by a timer pulse (`timer_create` with
-  `SIGEV_PULSE_INIT`, `MsgReceivePulse`). The period is an argument
-  (`controller -p <ms>`, default 10 ms); see "Choosing the period" below. Each cycle reads the sensor and writes
-  the actuator. Every `read()`/`write()` is bounded with `TimerTimeout()`,
-  descriptors are reopened after an error, and without a fresh sample the loop
-  commands a safe value. A period in which no cycle completed is a **deadline
-  miss**; the count is computed from absolute period indices, so queued timer
-  pulses can neither hide nor double-count misses.
-- **`supervisor`**: restarts dead components. It blocks on a
-  `PROCMGR_EVENT_PROCESS_DEATH` pulse (no polling), reaps with `waitpid()`, and
-  gives each child its priority explicitly through `posix_spawnattr`.
+| Program | What it is |
+|---------|------------|
+| `sensor_drv`, `actuator_drv` | Single-threaded resource managers (`dispatch_create`, `iofunc_func_init`, `resmgr_attach`, `dispatch_block`). They speak text, so `cat /dev/faultline/sensor` and `echo 42 > /dev/faultline/actuator` work |
+| `controller` | A periodic loop driven by a timer pulse (`timer_create` with `SIGEV_PULSE_INIT`, `MsgReceivePulse`). Each cycle reads the sensor and writes the actuator. Every `read()`/`write()` is bounded with `TimerTimeout()`, descriptors are reopened after an error, and without a fresh sample the loop commands a safe value. The period is an argument (`-p <ms>`, default 10 ms) |
+| `supervisor` | Restarts dead components. It blocks on a `PROCMGR_EVENT_PROCESS_DEATH` pulse (no polling), reaps with `waitpid()`, and gives each child its priority through `posix_spawnattr` |
+
+A period in which no cycle completed is a deadline miss. The count is computed
+from absolute period indices, so queued timer pulses can neither hide nor
+double-count misses.
 
 Priorities (higher wins): drivers 20, controller 30, **agent 35**, supervisor
 40. The agent sits above the system it observes, so load there does not delay
@@ -200,29 +193,20 @@ together with every longer one.
 
 ## The host side (`host/core`)
 
-- **System map and scenario** (`config.ts`): validated YAML. A system map lists
-  components with a probe and a budget; a scenario lists faults and
-  expectations.
-- **`runFault()`** (`runner.ts`): injects one fault, waits for the matching
-  `recovered` or `fault_end` event, and produces checks:
-  `recovered_within_ms`, `components_stayed_healthy`, `missed_deadlines_max`.
-- **Baseline-aware deadline verdicts.** Before each fault the runner observes
-  how many periods the idle system misses, and attributes to the fault only
-  the misses in excess of that rate. On a target with coarse timers (a virtual
-  machine) the idle system already misses periods; raw counts would blame the
-  system under test for the platform's jitter. When the control loop itself was
-  restarted, its counters start from zero, so the periods between the fault
-  and the first period of the new process are counted instead.
-- **`runCampaign()`** (`campaign.ts`): kills and hangs every component in turn
-  and builds the blast-radius matrix: the recovery of the faulted component,
-  and for every other component whether it went down, was blocked on the
-  faulted one, or cost the control loop deadlines.
-- **`LiveSession`** (`live.ts`): the state behind the dashboard: component
-  states, a ring of 100 ms control-loop samples, markers, the event log, and
-  the results of faults injected from the UI.
-- **Reports** (`report.ts`): JSON (complete), JUnit XML (one test case per
-  check), and self-contained HTML (no script, no external resource). Reports
-  never contain the target's network address.
+| Module | Role |
+|--------|------|
+| `config.ts` | System maps and scenarios: validated YAML. A system map lists components with a probe and a budget; a scenario lists faults and expectations |
+| `runner.ts` | `runFault()` injects one fault, waits for the matching `recovered` or `fault_end` event and produces the checks `recovered_within_ms`, `components_stayed_healthy`, `missed_deadlines_max`. `runScenario()` runs a list of them |
+| `campaign.ts` | `runCampaign()` kills and hangs every component in turn and builds the blast-radius matrix: the recovery of the faulted component, and for every other component whether it went down, was blocked on the faulted one, or cost the control loop deadlines |
+| `live.ts` | `LiveSession`, the state behind the dashboard: component states, a ring of control-loop samples taken every 100 ms, markers, the event log, results of faults injected from the UI |
+| `report.ts` | JSON (complete), JUnit XML (one test case per check), self-contained HTML (no script, no external resource). Reports never contain the target's network address |
+
+Deadline verdicts are relative to a baseline. Before each fault the runner
+observes how many periods the idle system misses, and attributes to the fault
+only the misses above that rate; on a target with coarse timers the idle
+system already misses periods. When the control loop itself was restarted its
+counters start from zero, so the periods between the fault and the first
+period of the new process are counted instead.
 
 The runner talks to an `Agent` interface. `AgentClient` implements it over TCP;
 unit tests use an in-process fake; `SimAgent` (`sim.ts`) backs
