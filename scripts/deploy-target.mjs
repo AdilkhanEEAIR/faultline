@@ -2,7 +2,7 @@
 // Copies the built target binaries to a QNX 8.0 target over SSH and optionally
 // runs a command there.
 //
-//   node scripts/deploy-target.mjs --target <ip> [--arch x86_64] [--start] [--run "<command>"]
+//   node scripts/deploy-target.mjs --target <ip> [--arch x86_64] [--start] [--period <ms>] [--run "<command>"]
 //
 // --start (re)starts the demo system and the agent: it stops a running
 // supervisor (which takes its components down with it) and a running faultd,
@@ -21,6 +21,7 @@ function parseArgs(argv) {
     user: 'root',
     run: null,
     start: false,
+    period: null,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const key = argv[i];
@@ -33,8 +34,12 @@ function parseArgs(argv) {
     else if (key === '--arch') args.arch = value;
     else if (key === '--user') args.user = value;
     else if (key === '--run') args.run = value;
+    else if (key === '--period') args.period = value;
     else throw new Error(`Unknown argument: ${key}`);
     i += 1;
+  }
+  if (args.period !== null && !/^[1-9][0-9]{0,2}$/.test(args.period)) {
+    throw new Error('--period must be a whole number of milliseconds, 1..999');
   }
   args.target = requireTarget(args.target);
   return args;
@@ -73,7 +78,7 @@ function main() {
     // The subshells detach the daemons from the SSH session; without the
     // redirections sshd would keep the session open for as long as they run.
     install.push(
-      '(bin/supervisor > log/supervisor.log 2>&1 < /dev/null &)',
+      `(bin/supervisor${args.period === null ? '' : ` -P ${args.period}`} > log/supervisor.log 2>&1 < /dev/null &)`,
       '(bin/faultd > log/faultd.log 2>&1 < /dev/null &)',
       'sleep 1',
       'cat log/supervisor.log log/faultd.log',
