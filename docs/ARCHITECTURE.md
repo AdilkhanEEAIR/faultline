@@ -36,9 +36,10 @@ through the agent's TCP connection.
 1. **Measure on the target.** Every timestamp is `CLOCK_MONOTONIC` read by the
    agent. A recovery time is a difference of two target timestamps, so network
    latency, the host's scheduler and the host's clock never enter it.
-2. **Events before polling.** The agent learns about failures from the QNX
-   process manager, not from a sampling loop, so its own sampling period is not
-   part of the measurement.
+2. **Events before polling.** The agent learns about failures and recoveries
+   from the QNX process manager. A slow poll (100 ms) remains as a safety net;
+   it is kept out of the way of the events and, measured on the test VM,
+   reported 1 of 20 driver recoveries and none of 20 process recoveries.
 3. **Never disturb what you measure.** Health probes have no side effects on
    the probed driver, status is published through shared memory, and the agent
    runs at a priority chosen between the system under test and its supervisor.
@@ -73,23 +74,46 @@ A kill then looks like this on the target (times from a recorded run, see
 
 ```
  t = 0        faultd: clock_gettime(), kill(pid, SIGKILL)          fault_t
- t = 6.3 ms   procnto: PROCESS_DEATH pulse -> faultd, supervisor   death_t
+ t = 3.9 ms   procnto: PROCESS_DEATH pulse -> faultd, supervisor   death_t
               supervisor: waitpid(), posix_spawn() replacement
- t = 22.2 ms  new driver: resmgr_attach() -> PATHSPACE pulse
-              faultd: open() + fstat() answered, clock_gettime()   t  => recovery 22.2 ms
+ t = 15.1 ms  new driver: resmgr_attach() -> PATHSPACE pulse
+              faultd: open() + fstat() answered, clock_gettime()   t  => recovery 15.1 ms
 ```
 
-Two details keep the event path honest:
+Polling still exists, as a safety net, and it took a measurement to keep it
+from getting in the way. With the first design (every component probed every
+5 ms) a run of 20 kills of `sensor_drv` on the test VM gave:
 
+| | "down" reported by an event | "up" reported by an event |
+|---|---|---|
+| 5 ms poll of every component | 3 of 20 | 14 of 20 |
+| current design | 15 of 20 | 19 of 20 |
+
+The poll was winning because probing the *healthy* components kept the monitor
+thread busy (one `fstat()` round trip costs milliseconds on that VM), so a
+pulse often arrived while a poll was in progress. The current rules:
+
+- **Slow poll.** The safety-net poll runs every 100 ms.
+- **Pending only.** While any component is down or has a fault pending, the
+  poll (and every event) looks only at those components. An event never waits
+  behind probes of healthy components.
 - **Pulse priorities.** Event pulses are sent at a higher priority than the
-  polling pulse, and QNX delivers pulses in priority order, so an event never
-  waits behind polls. The polling timer is one-shot and re-armed after each
-  poll, so polls cannot pile up either. (Both were added after measuring, on
-  the test VM, a death pulse that waited hundreds of milliseconds behind a
-  backlog of slow polls.)
+  polling pulse, and QNX delivers pulses in priority order. The polling timer
+  is one-shot and re-armed after each poll, so polls cannot pile up. (Added
+  after a death pulse had waited hundreds of milliseconds behind a backlog of
+  polls.)
 - **Ordering.** A fault is injected while holding the probe lock, so the
   `fault` line is on the wire before any event it causes, and the fault
   timestamp is taken immediately before the signal is sent.
+
+For a process probe (the controller) the same measurement gives 20 of 20 for
+both directions (`death`, `create`). The remaining "down by poll" cases of the
+path probe are not late detections: the poll saw the dead connection 0.8-2.4 ms
+after the kill, before procnto had reported anything. They cluster right
+after the fault command arrives; a plausible but unverified explanation is
+that the network packet wakes the idle virtual CPU and the overdue poll timer
+fires at that moment. `node scripts/probe-causes.mjs` repeats the measurement
+on any target.
 
 ### Probes
 

@@ -192,9 +192,12 @@ output: it is a different process.
 How the number is measured: the agent takes a `CLOCK_MONOTONIC` timestamp on
 the target right before it sends the signal. It has asked the QNX process
 manager for pulses when a process dies and when the pathname space changes
-(`procmgr_event_notify_add()`), so it does not have to poll: the moment your
-restarted driver calls `resmgr_attach()`, the agent wakes up, probes
-`/dev/mydrv`, and takes the second timestamp.
+(`procmgr_event_notify_add()`), so it does not depend on a polling loop: the
+moment your restarted driver calls `resmgr_attach()`, the agent wakes up,
+probes `/dev/mydrv`, and takes the second timestamp. (A slow poll, every
+100 ms, remains as a safety net. In a measurement of 20 kills of a driver on
+the tested configuration, 19 recoveries were reported by the pathname-space
+event and 1 by the poll.)
 
 ## 7. Make it a requirement (1 min)
 

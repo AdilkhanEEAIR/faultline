@@ -25,7 +25,9 @@ on QNX.
 - **Measures recovery on the target.** The agent takes a monotonic timestamp
   right before the fault and another the moment the component answers again.
   It is woken by QNX process-manager pulses (process death, process creation,
-  pathname-space change), not by a polling loop.
+  pathname-space change); a slow poll remains only as a safety net. Measured
+  on the test VM over 20 kills, 19 driver recoveries and 20 of 20 process
+  recoveries were timestamped at the event.
 - **Checks budgets.** Every component declares a recovery budget in
   milliseconds; a control loop declares how many deadlines it may miss. The
   verdict is PASS or FAIL per check.
@@ -169,7 +171,7 @@ The codelab walks through this with a driver you build yourself:
 | QNX mechanism | File | Function | What to look at |
 |---------------|------|----------|-----------------|
 | Process-manager events as pulses: `procmgr_event_notify_add()`, `MsgRegisterEvent()`, `PROCMGR_EVENT_PROCESS_DEATH` / `_PROCESS_CREATE` / `_PATHSPACE` | `target/faultd/probes.c` | `subscribe`, `probes_start`, `monitor` | `"cause":"death"`, `"pathspace"`, `"create"` in the agent's `probe` events |
-| Pulse priorities to order events before polls; one-shot re-armed timer | `target/faultd/probes.c` | `subscribe`, `arm_poll`, `monitor` | event causes arrive although polling is slow |
+| Pulse priorities to order events before the safety-net poll; one-shot re-armed timer | `target/faultd/probes.c` | `subscribe`, `arm_poll`, `monitor` | `node scripts/probe-causes.mjs --target <ip>`: share of detections made by events |
 | Kernel timeouts on message passing: `TimerTimeout()` | `target/faultd/probes.c`, `target/demo/controller.c` | `eval_path`, `bound_next_call` | a hung driver turns "unhealthy" instead of blocking the agent or the loop |
 | Server identity of a connection: `ConnectServerInfo()` | `target/faultd/probes.c` | `eval_path` | the new `pid` in `probe` / `recovered` events |
 | Process filesystem: `/proc/<pid>/ctl` with `DCMD_PROC_TIDSTATUS`, `/proc/<pid>/exefile` | `target/faultd/procs.c` | `procs_threads`, `procs_name` | `LIST` and `BLOCKED` replies (thread states, blocked-on pid) |

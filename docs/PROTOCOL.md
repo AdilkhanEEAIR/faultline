@@ -37,18 +37,32 @@ Anything else is answered with `{"type":"error","cmd":"...","message":"..."}`.
 `probe` - the health of a watched component changed.
 
 ```json
-{"type":"probe","target":"sensor_drv","healthy":false,"pid":0,"cause":"poll","t":685319253995}
+{"type":"probe","target":"sensor_drv","healthy":false,"pid":0,"cause":"poll","t":5305249190713}
 ```
 
 `cause` says what made the agent look: `init` (the `WATCH` itself), `death`,
 `create` and `pathspace` (pulses from the QNX process manager:
 `PROCMGR_EVENT_PROCESS_DEATH`, `PROCMGR_EVENT_PROCESS_CREATE`,
-`PROCMGR_EVENT_PATHSPACE`), or `poll` (the periodic safety net).
+`PROCMGR_EVENT_PATHSPACE`), `fault` / `release` (the agent stopped or released
+the component itself), or `poll` (the safety net: every 100 ms, and only for
+components in trouble while a fault is in progress).
+
+How often each path fires was measured on the test VM with
+`node scripts/probe-causes.mjs --target <target-ip>` (20 kills each):
+
+| Component (probe) | "down" reported by an event | "up" reported by an event |
+|-------------------|-----------------------------|---------------------------|
+| `sensor_drv` (path) | 15 of 20 (`pathspace`), 5 by `poll` | 19 of 20 (`pathspace`), 1 by `poll` |
+| `controller` (process) | 20 of 20 (`death`) | 20 of 20 (`create`) |
+
+The recovery time is defined by the "up" timestamp. A "down" reported by the
+poll is not a late one: in those runs the poll noticed the dead connection
+0.8-2.4 ms after the kill, before the process manager had reported anything.
 
 `recovered` - a component hit by a fault is healthy again.
 
 ```json
-{"type":"recovered","id":1,"target":"sensor_drv","old_pid":2510850,"pid":2539541,"fault_t":685317711050,"death_t":685324014466,"t":685339896338,"recovery_ns":22185288}
+{"type":"recovered","id":41,"target":"sensor_drv","old_pid":5492759,"pid":5578754,"fault_t":5305247885594,"death_t":5305251775190,"t":5305262968848,"recovery_ns":15083254}
 ```
 
 - `recovery_ns = t - fault_t`: from the instant before the fault was injected to
@@ -61,7 +75,7 @@ Anything else is answered with `{"type":"error","cmd":"...","message":"..."}`.
 or the CPU hogs have finished).
 
 ```json
-{"type":"fault_end","id":1,"t":3179838236553}
+{"type":"fault_end","id":43,"t":5309492353655}
 ```
 
 For a hang, the following `recovered` event carries `release_t`, so the time
@@ -82,32 +96,35 @@ they illustrate the protocol and are not hard real-time figures.
 
 ```
 > HELLO
-< {"type":"hello","agent":"faultd","version":"0.1.0","protocol":1,"os":"QNX","qnx":"8.0.0","machine":"x86pc","host":"noname","t":684862528420}
+< {"type":"hello","agent":"faultd","version":"0.1.0","protocol":1,"os":"QNX","qnx":"8.0.0","machine":"x86pc","host":"noname","t":5304648327947}
 > WATCH sensor_drv sensor_drv path /dev/faultline/sensor
-< {"type":"probe","target":"sensor_drv","healthy":true,"pid":2510850,"cause":"init","t":685013859473}
+< {"type":"probe","target":"sensor_drv","healthy":true,"pid":5492759,"cause":"init","t":5304803420467}
 < {"type":"ok","cmd":"WATCH","target":"sensor_drv"}
 > WATCH controller controller process
-< {"type":"probe","target":"controller","healthy":true,"pid":2514973,"cause":"init","t":685182070734}
+< {"type":"probe","target":"controller","healthy":true,"pid":5574677,"cause":"init","t":5305145132350}
 < {"type":"ok","cmd":"WATCH","target":"controller"}
 > FAULT kill sensor_drv
-< {"type":"fault","id":1,"kind":"kill","target":"sensor_drv","process":"sensor_drv","pid":2510850,"t":685317711050}
-< {"type":"probe","target":"sensor_drv","healthy":false,"pid":0,"cause":"poll","t":685319253995}
-< {"type":"probe","target":"sensor_drv","healthy":true,"pid":2539541,"cause":"pathspace","t":685339896338}
-< {"type":"recovered","id":1,"target":"sensor_drv","old_pid":2510850,"pid":2539541,"fault_t":685317711050,"death_t":685324014466,"t":685339896338,"recovery_ns":22185288}
+< {"type":"fault","id":41,"kind":"kill","target":"sensor_drv","process":"sensor_drv","pid":5492759,"t":5305247885594}
+< {"type":"probe","target":"sensor_drv","healthy":false,"pid":0,"cause":"poll","t":5305249190713}
+< {"type":"probe","target":"sensor_drv","healthy":true,"pid":5578754,"cause":"pathspace","t":5305262968848}
+< {"type":"recovered","id":41,"target":"sensor_drv","old_pid":5492759,"pid":5578754,"fault_t":5305247885594,"death_t":5305251775190,"t":5305262968848,"recovery_ns":15083254}
 > FAULT kill controller
-< {"type":"fault","id":2,"kind":"kill","target":"controller","process":"controller","pid":2514973,"t":686065917083}
-< {"type":"probe","target":"controller","healthy":false,"pid":0,"cause":"death","t":686073865562}
-< {"type":"probe","target":"controller","healthy":true,"pid":2543618,"cause":"create","t":686093273826}
-< {"type":"recovered","id":2,"target":"controller","old_pid":2514973,"pid":2543618,"fault_t":686065917083,"death_t":686073865562,"t":686093273826,"recovery_ns":27356743}
+< {"type":"fault","id":42,"kind":"kill","target":"controller","process":"controller","pid":5574677,"t":5306000092025}
+< {"type":"probe","target":"controller","healthy":false,"pid":0,"cause":"death","t":5306005534078}
+< {"type":"probe","target":"controller","healthy":true,"pid":5582871,"cause":"create","t":5306029683336}
+< {"type":"recovered","id":42,"target":"controller","old_pid":5574677,"pid":5582871,"fault_t":5306000092025,"death_t":5306005534078,"t":5306029683336,"recovery_ns":29591311}
 > FAULT kill nosuchproc
 < {"type":"error","cmd":"FAULT","message":"target process is not running"}
 ```
 
-Reading the first fault: the driver was killed at `fault_t`; 6.3 ms later the
-process manager reported it dead; the supervisor spawned a replacement; and
-22.2 ms after the fault the new driver had attached `/dev/faultline/sensor`
-again and answered the agent's probe (`cause: pathspace` - the agent looked
-because the pathname space changed, not because a timer expired).
+Reading the first fault: the driver was killed at `fault_t`. 1.3 ms later the
+agent's safety-net poll found the driver's connection dead (`cause: poll`); 3.9 ms
+after the fault the process manager reported the process gone (`death_t`); the
+supervisor spawned a replacement; and 15.1 ms after the fault the new driver had
+attached `/dev/faultline/sensor` again and answered the agent's probe
+(`cause: pathspace`: the agent looked because the pathname space changed, not
+because a timer expired). The controller, a plain process, was reported down
+by the death pulse and up by the create pulse.
 
 You can reproduce the session with the bundled raw client:
 
@@ -122,26 +139,26 @@ left out).
 
 ```
 > WATCH sensor_drv sensor_drv path /dev/faultline/sensor
-< {"type":"probe","target":"sensor_drv","healthy":true,"pid":4337685,"cause":"init","t":3179181973965}
+< {"type":"probe","target":"sensor_drv","healthy":true,"pid":5578754,"cause":"init","t":5308830416492}
 < {"type":"ok","cmd":"WATCH","target":"sensor_drv"}
 > WATCH controller controller process
-< {"type":"probe","target":"controller","healthy":true,"pid":4345885,"cause":"init","t":3179337235068}
+< {"type":"probe","target":"controller","healthy":true,"pid":5582871,"cause":"init","t":5309173976929}
 < {"type":"ok","cmd":"WATCH","target":"controller"}
 > FAULT hang sensor_drv 200
-< {"type":"fault","id":1,"kind":"hang","target":"sensor_drv","process":"sensor_drv","pid":4337685,"duration_ms":200,"t":3179633617354}
-< {"type":"probe","target":"sensor_drv","healthy":false,"pid":4337685,"cause":"fault","t":3179633617354}
+< {"type":"fault","id":43,"kind":"hang","target":"sensor_drv","process":"sensor_drv","pid":5578754,"duration_ms":200,"t":5309281171769}
+< {"type":"probe","target":"sensor_drv","healthy":false,"pid":5578754,"cause":"fault","t":5309281171769}
 > BLOCKED sensor_drv
-< {"type":"blocked","t":3179780168714,"on":"sensor_drv","pid":4337685,"by":[{"name":"controller","pid":4345885,"tid":1,"state":"REPLY"}]}
-< {"type":"fault_end","id":1,"t":3179838236553}
-< {"type":"probe","target":"sensor_drv","healthy":true,"pid":4337685,"cause":"release","t":3179838830825}
-< {"type":"recovered","id":1,"target":"sensor_drv","old_pid":4337685,"pid":4337685,"fault_t":3179633617354,"release_t":3179838236553,"t":3179838830825,"recovery_ns":205213471}
+< {"type":"blocked","t":5309429206150,"on":"sensor_drv","pid":5578754,"by":[{"name":"controller","pid":5582871,"tid":1,"state":"REPLY"}]}
+< {"type":"fault_end","id":43,"t":5309492353655}
+< {"type":"probe","target":"sensor_drv","healthy":true,"pid":5578754,"cause":"release","t":5309492666254}
+< {"type":"recovered","id":43,"target":"sensor_drv","old_pid":5578754,"pid":5578754,"fault_t":5309281171769,"release_t":5309492353655,"t":5309492666254,"recovery_ns":211494485}
 > FAULT cpu-starve 33 20
-< {"type":"fault","id":2,"kind":"cpu-starve","target":"cpu","process":"faultd","pid":4329498,"priority":33,"duration_ms":20,"cpus":2,"t":3180380166121}
-< {"type":"fault_end","id":2,"t":3180404581348}
+< {"type":"fault","id":44,"kind":"cpu-starve","target":"cpu","process":"faultd","pid":5373979,"priority":33,"duration_ms":20,"cpus":2,"t":5310029671770}
+< {"type":"fault_end","id":44,"t":5310055033149}
 > FAULT slow-reply sensor_drv 20 5
-< {"type":"fault","id":3,"kind":"slow-reply","target":"sensor_drv","process":"sensor_drv","pid":4337685,"delay_ms":20,"count":5,"t":3180835740421}
+< {"type":"fault","id":45,"kind":"slow-reply","target":"sensor_drv","process":"sensor_drv","pid":5578754,"delay_ms":20,"count":5,"t":5310479648623}
 ```
 
 During the 200 ms hang the control loop was REPLY-blocked on the stopped
-driver (`blocked`); the driver answered again 0.6 ms after it was released
-(`t - release_t`), 205 ms after the fault in total.
+driver (`blocked`); the driver answered again 0.3 ms after it was released
+(`t - release_t`), 211 ms after the fault in total.

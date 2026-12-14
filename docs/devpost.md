@@ -75,7 +75,7 @@ The interesting part of FaultLine is *how it knows*, and that is QNX all the
 way down. Reviewers can start with these files:
 
 - **`target/faultd/probes.c`** - `subscribe()`, `monitor()`. The agent does not
-  find failures by polling. It registers for process-manager events with
+  depend on a polling loop to find failures. It registers for process-manager events with
   `procmgr_event_notify_add()` (the sigevents are registered with
   `MsgRegisterEvent()` as QNX 8 requires) and receives them as pulses:
   `PROCMGR_EVENT_PROCESS_DEATH` (the faulted process is really gone),
@@ -85,8 +85,10 @@ way down. Reviewers can start with these files:
   the agent's output this is visible as `"cause":"death"`, `"pathspace"` or
   `"create"` on every `probe` event.
 - **Pulse priorities** (`subscribe()`, `arm_poll()`): event pulses outrank the
-  safety-net polling pulse, and QNX delivers pulses in priority order, so an
-  event never waits behind polls.
+  safety-net polling pulse (100 ms), and QNX delivers pulses in priority order,
+  so an event never waits behind polls. Measured over 20 kills each on our
+  target: 19 of 20 driver recoveries and 20 of 20 process recoveries were
+  timestamped at the event; the poll caught the remaining one.
 - **`eval_path()`** in the same file: the health probe is an `fstat()` on a
   descriptor kept open, bounded with `TimerTimeout()`, so a stopped driver
   turns "unhealthy" instead of blocking the agent; `ConnectServerInfo()` tells
@@ -123,7 +125,11 @@ and thread states, which is what makes event-driven measurement possible.
 - **The measuring tool was the slowest part.** In an early version a full scan
   of `/proc` blocked the agent for about 160 ms on our target, and polling
   pulses piled up in front of the death pulse. We rebuilt the monitor around
-  events, pulse priorities and a one-shot polling timer.
+  events, pulse priorities and a one-shot polling timer. Later we counted how
+  detections were actually made and found the poll still winning most of the
+  time (17 of 20 failures, 6 of 20 recoveries), because probing healthy
+  components kept the monitor busy; slowing the poll to 100 ms and restricting
+  it to the components in trouble fixed that.
 - **Our test target has coarse timers.** The VM runs under a host hypervisor
   that delivers guest timer interrupts late, so the idle control loop already
   misses deadlines. Instead of hiding that, FaultLine measures a baseline
@@ -139,7 +145,9 @@ and thread states, which is what makes event-driven measurement possible.
 
 ## Accomplishments that we're proud of
 
-- Recovery times with the tool's own sampling period removed from them.
+- Recovery times taken at the process-manager event instead of at a polling
+  tick: 19 of 20 for a driver, 20 of 20 for a process, in our own measurement
+  (`scripts/probe-causes.mjs`).
 - A tool that found a real weakness in its own demo system.
 - Honest numbers: every figure in the repository comes from a recorded run on
   a real QNX 8.0 target, and the documentation says it is a virtual machine.
