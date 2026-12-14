@@ -33,9 +33,9 @@ const stats = (over: Partial<StatsMsg>): StatsMsg => ({
 class FakeAgent extends AgentBase {
   readonly sent: string[] = [];
   private statsCalls = 0;
-  private readonly opts: { recoveryNs: number | null; missedDuringFault: number; unhealthy?: string; protocol?: number };
+  private readonly opts: { recoveryNs: number | null; missedDuringFault: number; unhealthy?: string; protocol?: number; periodUs?: number };
 
-  constructor(opts: { recoveryNs: number | null; missedDuringFault: number; unhealthy?: string; protocol?: number }) {
+  constructor(opts: { recoveryNs: number | null; missedDuringFault: number; unhealthy?: string; protocol?: number; periodUs?: number }) {
     super();
     this.opts = opts;
   }
@@ -57,13 +57,15 @@ class FakeAgent extends AgentBase {
         { type: 'ok', cmd: 'WATCH', target: a ?? '' },
       );
     } else if (cmd === 'STATS') {
-      // Call 1 and 2 frame a 1 s baseline with 2 misses; call 3 is 0.5 s after the fault.
+      // Call 1 is the period check before the run. Calls 2 and 3 frame a 1 s
+      // baseline with 2 misses; call 4 is 0.5 s after the fault.
       const samples = [
+        stats({ t: 900_000_000, missed: 10, period_us: this.opts.periodUs ?? 10000 }),
         stats({ t: 1_000_000_000, missed: 10 }),
         stats({ t: 2_000_000_000, missed: 12 }),
         stats({ t: 2_500_000_000, missed: 12 + 1 + this.opts.missedDuringFault }),
       ];
-      this.reply(samples[Math.min(this.statsCalls++, 2)] as StatsMsg);
+      this.reply(samples[Math.min(this.statsCalls++, 3)] as StatsMsg);
     } else if (cmd === 'FAULT') {
       const faultT = 2_000_100_000;
       const msgs: AgentMessage[] = [
@@ -137,6 +139,13 @@ test('runner: refuses to start when a component is unhealthy or the protocol dif
   await assert.rejects(
     runScenario(new FakeAgent({ recoveryNs: 1, missedDuringFault: 0, protocol: 2 }), SYSTEM, SCENARIO, { sleep: noSleep }),
     (err: unknown) => err instanceof RunError && /protocol 2/.test(err.message),
+  );
+});
+
+test('runner: refuses a target whose control loop runs at another period than the system map says', async () => {
+  await assert.rejects(
+    runScenario(new FakeAgent({ recoveryNs: 1, missedDuringFault: 0, periodUs: 50000 }), SYSTEM, SCENARIO, { sleep: noSleep }),
+    (err: unknown) => err instanceof RunError && /period of 50 ms, but system "demo" declares 10 ms/.test(err.message),
   );
 });
 

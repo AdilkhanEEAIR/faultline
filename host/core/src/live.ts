@@ -7,6 +7,7 @@ import type { Agent, AgentMessage, HelloMsg, StatsMsg } from './protocol.ts';
 import {
   TOOL_VERSION,
   RunError,
+  checkLoopPeriod,
   defaultExpectation,
   defaultSleep,
   deadlineResult,
@@ -152,6 +153,7 @@ export class LiveSession {
   async start(): Promise<void> {
     this.target = await hello(this.agent);
     const initial = await watchSystem(this.agent, this.system);
+    await checkLoopPeriod(this.agent, this.system);
     for (const probe of initial) {
       const c = this.component(probe.target);
       if (c !== undefined) {

@@ -4,6 +4,7 @@ import type { FaultRequest, SystemMap } from './config.ts';
 import type { Agent } from './protocol.ts';
 import {
   TOOL_VERSION,
+  checkLoopPeriod,
   defaultExpectation,
   defaultSleep,
   faultLabel,
@@ -173,6 +174,7 @@ export async function runCampaign(agent: Agent, system: SystemMap, options: Camp
 
   const target = await hello(agent);
   await watchSystem(agent, system);
+  await checkLoopPeriod(agent, system);
 
   const plan = campaignPlan(system, options.hang_ms ?? 200);
   const steps: StepResult[] = [];

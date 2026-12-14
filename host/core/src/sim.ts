@@ -14,7 +14,6 @@ interface SimComponent {
   path: boolean;
 }
 
-const PERIOD_NS = 10_000_000;
 const MS = 1_000_000;
 
 export class SimAgent extends AgentBase {
@@ -28,6 +27,13 @@ export class SimAgent extends AgentBase {
   /** Periods that did not run at all (loop down). */
   private lost = 0;
   private closed = false;
+  private readonly periodMs: number;
+
+  /** `periodMs`: period of the simulated control loop. */
+  constructor(periodMs = 10) {
+    super();
+    this.periodMs = periodMs;
+  }
 
   private now(): number {
     return Math.round((performance.now() - this.origin) * MS) + 60_000 * MS;
@@ -87,9 +93,9 @@ export class SimAgent extends AgentBase {
         if (Math.random() < 0.02) {
           this.missed += 1;
         }
-        const periods = Math.floor((t - this.loopStart) / PERIOD_NS);
+        const periods = Math.floor((t - this.loopStart) / (this.periodMs * MS));
         this.send({
-          type: 'stats', t, pid: 4100 + this.generation, generation: this.generation, period_us: 10000,
+          type: 'stats', t, pid: 4100 + this.generation, generation: this.generation, period_us: this.periodMs * 1000,
           start_t: this.loopStart, cycles: Math.max(0, periods - this.lost), missed: this.missed, io_errors: 0, last_errno: 0,
           last_latency_us: 150 + Math.round(Math.random() * 400), max_latency_us: 900, last_cycle_t: t, last_miss_t: 0,
         });
@@ -120,7 +126,7 @@ export class SimAgent extends AgentBase {
       this.send({ type: 'fault', id, kind, target: 'cpu', process: 'faultd', pid: 1, priority: prio, duration_ms: ms, cpus: 2, t });
       // Only a hog above the loop's priority (30) costs it periods.
       if (prio > 30) {
-        this.missed += Math.ceil(ms / 10);
+        this.missed += Math.ceil(ms / this.periodMs);
       }
       this.later(ms, () => this.send({ type: 'fault_end', id, t: this.now() }));
       return;
@@ -147,7 +153,7 @@ export class SimAgent extends AgentBase {
           this.missed = 0;
           this.lost = 0;
         } else {
-          this.missed += Math.ceil(recoveryMs / 10);
+          this.missed += Math.ceil(recoveryMs / this.periodMs);
         }
         this.probe(comp, true, comp.path ? 'pathspace' : 'create');
         this.send({ type: 'recovered', id, target: a, old_pid: oldPid, pid: comp.pid, fault_t: t, death_t: t + Math.round(deathMs * MS), t: now, recovery_ns: now - t });
@@ -158,7 +164,7 @@ export class SimAgent extends AgentBase {
       this.probe(comp, false, 'fault');
       this.later(ms, () => {
         const release = this.now();
-        this.missed += Math.ceil(ms / 10);
+        this.missed += Math.ceil(ms / this.periodMs);
         this.send({ type: 'fault_end', id, t: release });
         this.later(0.3, () => {
           const now = this.now();
@@ -172,7 +178,8 @@ export class SimAgent extends AgentBase {
       this.send({ type: 'fault', id, kind, target: a, process: comp.process, pid: oldPid, delay_ms: delay, count, t });
       for (let i = 0; i < count; i += 1) {
         this.later(i * delay, () => {
-          this.missed += Math.max(1, Math.ceil(delay / 10));
+          // A delayed reply costs a period only if it is longer than one.
+          this.missed += Math.floor(delay / this.periodMs);
         });
       }
     } else {

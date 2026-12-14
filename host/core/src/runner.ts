@@ -191,6 +191,34 @@ export async function hello(agent: Agent): Promise<HelloMsg> {
   return msg;
 }
 
+/** Control-loop period declared by the system map, or null if it has no loop. */
+export function loopPeriodMs(system: SystemMap): number | null {
+  return system.components.find((c) => c.deadline !== undefined)?.deadline?.period_ms ?? null;
+}
+
+/**
+ * The deadline limits of a system map only mean something for the period they
+ * were written for, so a run refuses a target whose loop runs at another one.
+ */
+export async function checkLoopPeriod(agent: Agent, system: SystemMap): Promise<void> {
+  const declared = loopPeriodMs(system);
+  if (declared === null) {
+    return;
+  }
+  const stats = await agent.request('STATS', 'stats').catch((err: unknown) => {
+    throw new RunError(
+      `system "${system.name}" declares a control loop, but the target reports none (${err instanceof Error ? err.message : String(err)})`,
+    );
+  });
+  const actual = stats.period_us / 1000;
+  if (Math.abs(actual - declared) > 0.0005) {
+    throw new RunError(
+      `the control loop on the target runs with a period of ${actual} ms, but system "${system.name}" declares ${declared} ms; ` +
+        'deploy with this system map ("faultline deploy --system <file>") or correct its deadline.period_ms',
+    );
+  }
+}
+
 /** Deadline misses between two STATS samples, robust to a restart of the loop. */
 export function missedBetween(before: StatsMsg, after: StatsMsg, faultT: number): { missed: number; restarted: boolean } {
   if (after.generation === before.generation) {
@@ -449,6 +477,7 @@ export async function runScenario(
 
   const target = await hello(agent);
   await watchSystem(agent, system);
+  await checkLoopPeriod(agent, system);
 
   const steps: StepResult[] = [];
   try {
