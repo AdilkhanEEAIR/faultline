@@ -136,7 +136,7 @@ export function App() {
 
       {tab === 'campaign' && (
         <main className="page">
-          <Campaign campaign={state.campaign} busy={state.busy} onRun={() => live.runCampaign(200)} />
+          <Campaign campaign={state.campaign} busy={state.busy} onRun={live.runCampaign} />
         </main>
       )}
 

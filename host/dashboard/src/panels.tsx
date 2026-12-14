@@ -95,11 +95,23 @@ export function Results({ results }: { results: StepResult[] }) {
 interface CampaignProps {
   campaign: CampaignResult | null;
   busy: string | null;
-  onRun: () => void;
+  /** Starts a campaign with hangs of the given length. */
+  onRun: (hangMs: number) => void;
+}
+
+const DEFAULT_HANG_MS = 200;
+
+/** Hang durations of the campaign that is shown, taken from its own rows. */
+function hangDurations(campaign: CampaignResult): number[] {
+  return [...new Set(campaign.rows.flatMap((r) => (r.fault.kind === 'hang' && r.fault.duration_ms !== undefined ? [r.fault.duration_ms] : [])))];
 }
 
 export function Campaign({ campaign, busy, onRun }: CampaignProps) {
   const running = busy !== null && busy.startsWith('campaign');
+  const shownHangs = campaign === null ? [] : hangDurations(campaign);
+  // "Run again" repeats what is on screen; a first run uses the default.
+  const nextHangMs = shownHangs[0] ?? DEFAULT_HANG_MS;
+  const killed = campaign?.rows.some((r) => r.fault.kind === 'kill') ?? false;
   return (
     <div className="report">
       <div className="card">
@@ -107,8 +119,20 @@ export function Campaign({ campaign, busy, onRun }: CampaignProps) {
           <div>
             <h2>Blast radius</h2>
             <p className="muted">
-              Kills and then hangs (200 ms) every component in turn, and records who recovered, how fast, and which
-              other components were disturbed.
+              {campaign === null || running ? (
+                <>
+                  Kills and then hangs ({nextHangMs} ms) every component in turn, and records who recovered, how fast,
+                  and which other components were disturbed.
+                </>
+              ) : (
+                <>
+                  Every component was {killed ? 'killed' : ''}
+                  {killed && shownHangs.length > 0 ? ' and then ' : ''}
+                  {shownHangs.length > 0 ? `hung for ${shownHangs.join(' / ')} ms` : ''} in turn. The matrix records who
+                  recovered, how fast, and which other components were disturbed; a row fails when a cell exceeds a
+                  limit, and that cell says which one.
+                </>
+              )}
             </p>
           </div>
           <div className="links">
@@ -118,8 +142,13 @@ export function Campaign({ campaign, busy, onRun }: CampaignProps) {
                 <a className="btn" href="/api/campaign.json">JSON</a>
               </>
             )}
-            <button className="btn primary" disabled={busy !== null} onClick={onRun}>
-              {running ? busy : 'Run campaign'}
+            <button
+              className="btn primary"
+              disabled={busy !== null}
+              title={`Kill, then hang for ${nextHangMs} ms, every component in turn`}
+              onClick={() => onRun(nextHangMs)}
+            >
+              {running ? busy : campaign === null ? 'Run campaign' : `Run again (${nextHangMs} ms hangs)`}
             </button>
           </div>
         </div>
@@ -172,7 +201,7 @@ export function Campaign({ campaign, busy, onRun }: CampaignProps) {
               <span><i className="heat i-minor">&nbsp;</i> disturbed within limits</span>
               <span><i className="heat i-major">&nbsp;</i> limit exceeded</span>
               <span><i className="heat i-down">&nbsp;</i> unhealthy</span>
-              <span><i className="heat i-none self">ms</i> the faulted component itself: time measured against its budget</span>
+              <span><i className="heat i-none self">ms</i> outlined: the faulted component itself, with its recovery time against its budget</span>
             </div>
           </div>
         </>
