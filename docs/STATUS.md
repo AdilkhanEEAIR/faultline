@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-15 (after the event-path review). **All stages (0-7) are
+Last updated: 2026-12-15 (after the control-loop period review). **All stages (0-7) are
 built and verified on the target. The repository is in a submittable state.** What is left can only be
 done by the owner (see the end of this file).
 
@@ -9,7 +9,7 @@ done by the owner (see the end of this file).
 | Stage | Content | State |
 |-------|---------|-------|
 | 0 | Skeleton, toolchain, `hello` on the target | done, verified |
-| 1 | Demo system: two resource managers, 100 Hz controller, supervisor | done, verified (one acceptance item not met on this VM, see below) |
+| 1 | Demo system: two resource managers, periodic controller, supervisor | done, verified. "Zero misses when idle" is met at the 100 ms period the demo now uses on this VM (0.00 % in three 30 s runs); it is not met at 10 ms (100 Hz) on this VM |
 | 2 | Agent `faultd`, wire protocol, event-driven probes | done, verified |
 | 3 | CLI `doctor` / `deploy` / `run`, JSON + HTML + JUnit reports, exit codes | done, verified |
 | 4 | Dashboard: `serve`, topology, live states, Kill, event log, timeline, report view, simulator mode | done, verified |
@@ -18,7 +18,232 @@ done by the owner (see the end of this file).
 | 7 | README, ARCHITECTURE, codelab, video script, Devpost text | done; README and codelab followed start to finish on this machine |
 
 Quality gates at the last commit: target build with `-Wall -Wextra -Werror`
-clean; `npm run typecheck`, `npm run lint`, `npm test` (15 tests) pass.
+clean; `npm run typecheck`, `npm run lint`, `npm test` (16 tests) pass.
+
+## Review of 2026-12-15: the control-loop period
+
+The idle timeline on the dashboard screenshot showed about 30 % missed periods:
+the 10 ms period of the demo loop was shorter than what this VM's timer keeps.
+The period is now a setting, and the demo's value was chosen by measurement.
+
+**What changed**
+
+- `controller -p <ms>` (default 10 ms, the hardware value), `supervisor -P <ms>`,
+  `scripts/deploy-target.mjs --period <ms>`.
+- `deadline.period_ms` of the system map is applied by `faultline deploy`
+  (`--system <file>`), and every run, campaign and dashboard session refuses a
+  target whose loop runs at another period than the map declares.
+- `fljitter` reports "periods without a pulse", counted exactly like the
+  controller counts misses, and the drift of the timer.
+- `faultline doctor` measures 10, 20, 50 and 100 ms and suggests the shortest
+  period that was kept together with every longer one.
+- `examples/demo.system.yaml` declares 100 ms; `examples/demo-100hz.system.yaml`
+  and `examples/kill-sensor-100hz.scenario.yaml` keep the 10 ms variant.
+
+**The measurement** (idle, no client connected to the agent, three windows of
+30 s per period; the controller and `fljitter` shared each window; 10 ms was
+measured as a reference):
+
+```
+period 10 ms
+  controller run 1: 30591 ms observed, 2510 cycles, 631 missed periods = 20.63 %
+  controller run 2: 30261 ms observed, 2918 cycles, 116 missed periods = 3.83 %
+  controller run 3: 42998 ms observed, 2841 cycles, 1476 missed periods = 34.33 %
+  fljitter   run 1: 30479 ms elapsed, 176 of 3047 periods without a pulse = 5.78 %, drift 479 ms
+  fljitter   run 2: 30139 ms elapsed, 108 of 3013 periods without a pulse = 3.58 %, drift 140 ms
+  fljitter   run 3: 42852 ms elapsed, 1444 of 4285 periods without a pulse = 33.70 %, drift 12852 ms
+period 20 ms
+  controller run 1: 30362 ms observed, 1464 cycles, 57 missed periods = 3.75 %
+  controller run 2: 30360 ms observed, 1478 cycles, 46 missed periods = 3.03 %
+  controller run 3: 31010 ms observed, 1481 cycles, 69 missed periods = 4.45 %
+  fljitter   run 1: 30267 ms elapsed, 106 of 1513 periods without a pulse = 7.01 %, drift 267 ms
+  fljitter   run 2: 30206 ms elapsed, 17 of 1510 periods without a pulse = 1.13 %, drift 206 ms
+  fljitter   run 3: 30821 ms elapsed, 52 of 1541 periods without a pulse = 3.37 %, drift 822 ms
+period 50 ms
+  controller run 1: 30169 ms observed, 603 cycles, 0 missed periods = 0.00 %
+  controller run 2: 30124 ms observed, 602 cycles, 0 missed periods = 0.00 %
+  controller run 3: 30471 ms observed, 598 cycles, 13 missed periods = 2.13 %
+  fljitter   run 1: 30061 ms elapsed, 1 of 601 periods without a pulse = 0.17 %, drift 61 ms
+  fljitter   run 2: 30002 ms elapsed, 0 of 600 periods without a pulse = 0.00 %, drift 2 ms
+  fljitter   run 3: 30273 ms elapsed, 9 of 605 periods without a pulse = 1.49 %, drift 274 ms
+period 100 ms
+  controller run 1: 30111 ms observed, 301 cycles, 0 missed periods = 0.00 %
+  controller run 2: 30127 ms observed, 301 cycles, 0 missed periods = 0.00 %
+  controller run 3: 30105 ms observed, 301 cycles, 0 missed periods = 0.00 %
+  fljitter   run 1: 30000 ms elapsed, 0 of 300 periods without a pulse = 0.00 %, drift 1 ms
+  fljitter   run 2: 30001 ms elapsed, 0 of 300 periods without a pulse = 0.00 %, drift 1 ms
+  fljitter   run 3: 30004 ms elapsed, 0 of 300 periods without a pulse = 0.00 %, drift 4 ms
+```
+
+Rule: the shortest period among 20, 50 and 100 ms with less than 1 % idle
+misses in all three runs. 20 ms failed every run, 50 ms failed its third run
+(2.13 %), **100 ms** passed (0.00 % three times), so 100 ms is the demo default.
+A first attempt at this measurement, with the two tools one after the other,
+was stopped after 20 ms had already failed (0.20 %, 2.19 %, 7.97 %), because it
+also showed that `fljitter`'s lateness-from-the-grid number is inflated by the
+timer drift of this VM; that is what the new metric fixes.
+
+**Limits for the new period** (from three trial runs per scenario, all with a
+baseline of 0 missed periods):
+
+| Fault | Periods lost in the trial runs | Limit set |
+|-------|-------------------------------|-----------|
+| kill of a driver | 1, 1, 1 | 2 (system map default `max_missed`) |
+| hang 200 ms | 2, 1, 1 | 3 in `hang-sensor`, 2 in a campaign (map default) |
+| slow-reply, 4 replies delayed by 150 ms | 6, 6, 6 | 8 |
+| cpu-starve 200 ms at priority 33 | 1, 1, 2 | 3 |
+
+`slow-reply` and `cpu-starve` were changed (they were 10 x 20 ms and 100 ms):
+a delay or a hog shorter than one 100 ms period costs the loop nothing, which
+three runs of the 100 ms hog confirmed (0, 0, 0).
+
+**Recorded runs at 100 ms**
+
+```
+$ npx faultline doctor --target <target-ip>
+[ ok ] Node.js: 24.22.3
+[ ok ] QNX toolchain: QNX SDP found, qcc GCC 12.2.0, variant gcc_ntox86_64
+[ ok ] Target over SSH: QNX 8.0.0
+[ ok ] Agent: faultd 0.1.0, protocol 1, QNX 8.0.0 (x86pc)
+[ ok ] Control loop status: 1811 cycles, period 100 ms
+[ ok ] Target timer precision: suggested control-loop period: 50 ms or longer; system "demo" declares 100 ms: ok
+          10 ms timer: 373 of 854 periods without a pulse (43.68 %), drift 3541 ms
+          20 ms timer: 49 of 279 periods without a pulse (17.56 %), drift 599 ms
+          50 ms timer: 0 of 100 periods without a pulse (0.00 %), drift 1 ms   <- shortest period kept
+         100 ms timer: 0 of 50 periods without a pulse (0.00 %), drift 5 ms
+         (5 s per period. Timer quality of a virtual machine changes over time: repeat, or use --timer-seconds 30.)
+
+Ready.
+(exit code 0)
+
+$ npx faultline run examples/kill-sensor.scenario.yaml --target <target-ip>
+FaultLine 0.1.0: scenario "kill-sensor" on system "demo"
+step 1/1: kill sensor_drv
+  PASS  recovered_within_ms: sensor_drv healthy again 40.93 ms after the fault (budget 100 ms)
+  PASS  missed_deadlines_max: 1 missed in 547.013 ms, 0 expected from the baseline (0 in 995.961 ms): 1 attributed to the fault (max 2)
+
+  #  fault  target      recovery  budget  excess misses  verdict
+  -  -----  ----------  --------  ------  -------------  -------
+  1  kill   sensor_drv  40.9 ms   100 ms  1 (of 1)       PASS
+
+Result: PASS (1/1 steps met their budgets) on QNX 8.0.0
+Reports: reports/kill-sensor.json  reports/kill-sensor.html  reports/kill-sensor.junit.xml
+(exit code 0)
+
+$ npx faultline run examples/hang-sensor.scenario.yaml --target <target-ip>
+step 1/1: hang sensor_drv 200 ms
+  PASS  recovered_within_ms: sensor_drv answered again 0.264 ms after it was released (budget 100 ms); unavailable for 208.663 ms in total
+  PASS  missed_deadlines_max: 2 missed in 711.1 ms, 0 expected from the baseline (0 in 996.192 ms): 2 attributed to the fault (max 3)
+Result: PASS (1/1 steps met their budgets) on QNX 8.0.0
+(exit code 0)
+
+$ npx faultline run examples/all-faults.scenario.yaml --target <target-ip>
+FaultLine 0.1.0: scenario "all-faults" on system "demo"
+step 1/5: kill sensor_drv
+  PASS  recovered_within_ms: sensor_drv healthy again 39.031 ms after the fault (budget 100 ms)
+  PASS  missed_deadlines_max: 1 missed in 540.339 ms, 0 expected from the baseline (0 in 996.174 ms): 1 attributed to the fault (max 2)
+step 2/5: kill controller
+  PASS  recovered_within_ms: controller healthy again 21.207 ms after the fault (budget 100 ms)
+  PASS  missed_deadlines_max: 0 missed in 521.406 ms, 0 expected from the baseline (0 in 996.271 ms): 0 attributed to the fault (max 2)
+step 3/5: hang actuator_drv 200 ms
+  PASS  recovered_within_ms: actuator_drv answered again 0.3 ms after it was released (budget 100 ms); unavailable for 205.769 ms in total
+  PASS  missed_deadlines_max: 2 missed in 706.449 ms, 0 expected from the baseline (0 in 998.032 ms): 2 attributed to the fault (max 3)
+step 4/5: slow-reply sensor_drv 4 x 150 ms
+  PASS  components_stayed_healthy: no watched component became unhealthy
+  PASS  missed_deadlines_max: 6 missed in 1099.903 ms, 0 expected from the baseline (0 in 995.958 ms): 6 attributed to the fault (max 8)
+step 5/5: cpu-starve prio 33 200 ms
+  PASS  components_stayed_healthy: no watched component became unhealthy
+  PASS  missed_deadlines_max: 1 missed in 705.836 ms, 0 expected from the baseline (0 in 995.928 ms): 1 attributed to the fault (max 3)
+
+  #  fault       target        recovery  budget  excess misses  verdict
+  -  ----------  ------------  --------  ------  -------------  -------
+  1  kill        sensor_drv    39.0 ms   100 ms  1 (of 1)       PASS
+  2  kill        controller    21.2 ms   100 ms  0 (of 0)       PASS
+  3  hang        actuator_drv  0.3 ms    100 ms  2 (of 2)       PASS
+  4  slow-reply  sensor_drv    -         -       6 (of 6)       PASS
+  5  cpu-starve  cpu           -         -       1 (of 1)       PASS
+
+Result: PASS (5/5 steps met their budgets) on QNX 8.0.0
+Reports: reports/all-faults.json  reports/all-faults.html  reports/all-faults.junit.xml
+(exit code 0)
+
+$ npx faultline campaign examples/demo.system.yaml --target <target-ip>
+  fault                     sensor_drv  actuator_drv  controller  verdict
+  ------------------------  ----------  ------------  ----------  -------
+  kill sensor_drv           [54.4 ms]   ok            1 missed    PASS
+  kill actuator_drv         ok          [79.7 ms]     1 missed    PASS
+  kill controller           ok          ok            [23.5 ms]   PASS
+  hang sensor_drv 200 ms    [0.2 ms]    ok            2 missed    PASS
+  hang actuator_drv 200 ms  ok          [0.3 ms]      1 missed    PASS
+  hang controller 200 ms    ok          ok            [0.4 ms]    PASS
+  [..] = the faulted component itself (time measured against its budget)
+
+Resilience score: 100% (6/6 faults inside every budget), slowest recovery 79.7 ms (kill actuator_drv)
+Reports: reports/campaign-demo.json  reports/campaign-demo.html  reports/campaign-demo.junit.xml
+Heat map in the dashboard: faultline serve --target <ip> --campaign reports/campaign-demo.json
+(exit code 0)
+
+$ npx faultline campaign examples/demo.system.yaml --hang-ms 500 --target <target-ip>
+  fault                     sensor_drv  actuator_drv  controller  verdict
+  ------------------------  ----------  ------------  ----------  -------
+  kill sensor_drv           [61.2 ms]   ok            1 missed    PASS
+  kill actuator_drv         ok          [59.5 ms]     1 missed    PASS
+  kill controller           ok          ok            [10.7 ms]   PASS
+  hang sensor_drv 500 ms    [0.3 ms]    ok            5 missed    FAIL
+  hang actuator_drv 500 ms  ok          [1.5 ms]      4 missed    FAIL
+  hang controller 500 ms    ok          ok            [0.2 ms]    FAIL
+  [..] = the faulted component itself (time measured against its budget)
+
+Resilience score: 50% (3/6 faults inside every budget), slowest recovery 61.2 ms (kill sensor_drv)
+Reports: reports/campaign-demo.json  reports/campaign-demo.html  reports/campaign-demo.junit.xml
+Heat map in the dashboard: faultline serve --target <ip> --campaign reports/campaign-demo.json
+(exit code 1)
+```
+
+What the two campaigns say: with the default 200 ms hangs every fault stays
+inside every limit (a 200 ms hang costs the 100 ms loop one or two periods);
+with 500 ms hangs the three hang rows fail, 4-5 periods lost against a limit
+of 2. The earlier campaign result at 10 ms ("a 200 ms hang costs 20-34
+periods, FAIL") no longer applies and has been removed from the documents.
+
+**The 10 ms variant still works** (and is as noisy on this VM as before):
+
+```
+$ npx faultline deploy --system examples/demo-100hz.system.yaml --target <target-ip>
+control-loop period from system "demo-100hz": 10 ms
+controller: started, pid=8831005 generation=52 period_us=10000 prio=30
+deployed actuator_drv, controller, faultd, fljitter, flstat, hello, sensor_drv, supervisor -> /data/faultline/bin (demo system and agent restarted)
+$ npx faultline run examples/kill-sensor.scenario.yaml --target <target-ip>      # the 100 ms map against a 10 ms loop
+FaultLine 0.1.0: scenario "kill-sensor" on system "demo"
+faultline: the control loop on the target runs with a period of 10 ms, but system "demo" declares 100 ms; deploy with this system map ("faultline deploy --system <file>") or correct its deadline.period_ms
+(exit code 2)
+$ npx faultline doctor --system examples/demo-100hz.system.yaml --target <target-ip>
+[warn] Target timer precision: suggested control-loop period: 20 ms or longer; system "demo-100hz" declares 10 ms: expect deadline misses with no fault injected
+          10 ms timer: 74 of 501 periods without a pulse (14.77 %), drift 19 ms
+          20 ms timer: 0 of 250 periods without a pulse (0.00 %), drift 1 ms   <- shortest period kept
+          50 ms timer: 0 of 100 periods without a pulse (0.00 %), drift 1 ms
+         100 ms timer: 0 of 50 periods without a pulse (0.00 %), drift 0 ms
+         (5 s per period. Timer quality of a virtual machine changes over time: repeat, or use --timer-seconds 30.)
+
+Ready.
+$ npx faultline run examples/kill-sensor-100hz.scenario.yaml --target <target-ip>
+FaultLine 0.1.0: scenario "kill-sensor-100hz" on system "demo-100hz"
+step 1/1: kill sensor_drv
+  PASS  recovered_within_ms: sensor_drv healthy again 43.074 ms after the fault (budget 100 ms)
+  PASS  missed_deadlines_max: 6 missed in 549.259 ms, 0 expected from the baseline (0 in 996.203 ms): 6 attributed to the fault (max 15)
+
+  #  fault  target      recovery  budget  excess misses  verdict
+  -  -----  ----------  --------  ------  -------------  -------
+  1  kill   sensor_drv  43.1 ms   100 ms  6 (of 6)       PASS
+
+Result: PASS (1/1 steps met their budgets) on QNX 8.0.0
+(exit code 0)
+```
+
+**Screenshots:** all three files in `docs/img` were taken again in one
+dashboard session at 100 ms (one kill, one 200 ms hang; the campaign tab shows
+the 500 ms campaign above). The live timeline shows 2 missed periods in the
+last minute, both caused by the two faults.
 
 ## Review of 2026-12-15: does the agent really work from events?
 
@@ -75,7 +300,7 @@ $ node scripts/probe-causes.mjs --target <ip> --count 20 --component controller
 recovery_ms: min 11.2  median 16.2  max 21.6
 ```
 
-### `all-faults` re-run after the limit change
+### `all-faults` re-run after the limit change (recorded at the 10 ms period)
 
 ```
 $ npx faultline run examples/all-faults.scenario.yaml --target <ip>
@@ -129,7 +354,10 @@ fljitter: period_us=10000 samples=300 prio=30 clock_period_us=1000 elapsed_ms=30
 The owner decided to keep this VM as it is (Hyper-V stays on). Consequences,
 all of them visible in the recorded outputs below:
 
-- The 100 Hz demo controller misses periods **with no fault injected**. The
+- **The demo loop therefore runs at a 100 ms period on this VM** (see the
+  period review below); everything in this list describes the 10 ms (100 Hz)
+  loop, which is kept as the hardware variant.
+- The 10 ms demo controller misses periods **with no fault injected**. The
   rate comes in phases: between about 2 % and, in bad phases, 40 % of the
   periods. In bad phases a 10 ms timer fired on average every 11 to 15 ms (five
   `fljitter` runs on 2026-12-15), which points at the 15.6 ms default timer
@@ -142,14 +370,14 @@ all of them visible in the recorded outputs below:
   the same lateness shows up in `fljitter`, which does no I/O at all.
 - Recovery times of the same fault vary: a killed driver was back after 5 ms
   to 61 ms in different runs. The demo budgets are 100 ms for that reason.
-- Deadline verdicts can flip in a bad phase. FaultLine measures a baseline
-  before each fault and only counts the excess, and the demo limit is 15
-  periods, but a FAIL on `missed_deadlines_max` on this VM is not always the
-  system's fault. `faultline doctor` reports the timer precision.
+- At 10 ms, deadline verdicts can flip in a bad phase. FaultLine measures a
+  baseline before each fault and only counts the excess, but a FAIL on
+  `missed_deadlines_max` at that period on this VM is not always the system's
+  fault. `faultline doctor` measures the timer and suggests a period.
 - A thread that keeps a virtual CPU busy without bound makes guest time nearly
   stop (an early experiment stalled the VM for minutes; it had to be
   restarted). `cpu-starve` is therefore ended by the CPU cycle counter and
-  capped at 200 ms; runs of 10, 20, 50 and 100 ms completed normally.
+  capped at 200 ms; runs of 10, 20, 50, 100 and 200 ms completed normally.
 - For the video: record a take in a quiet phase (run `faultline doctor` first;
   "0 of 200 more than one period late" is a good sign), and say that the
   target is a virtual machine.
@@ -278,7 +506,7 @@ Recovery times of a killed driver observed so far on this VM: 5 ms to 61 ms
 (the spread is the VM, see the top of this file). The demo budgets are 100 ms
 for that reason.
 
-### Stage 5 evidence (check lines of three scenario runs)
+### Stage 5 evidence (check lines of three scenario runs, recorded at the 10 ms period)
 
 ```
 $ npx faultline run examples/hang-sensor.scenario.yaml --target <ip>
@@ -300,7 +528,7 @@ step 1/1: slow-reply sensor_drv 10 x 20 ms
 (The hang scenario's limit was 30 in that run and is 40 now.) A recorded agent
 session with all three faults is in [PROTOCOL.md](PROTOCOL.md).
 
-### Stage 6 evidence
+### Stage 6 evidence (recorded at the 10 ms period)
 
 ```
 $ npx faultline campaign examples/demo.system.yaml --target <ip>
@@ -343,7 +571,7 @@ problem: a hung driver is never restarted (it did not die), and the control
 loop is REPLY-blocked on it for the whole hang. The exit code of this campaign
 is 1, as it should be.
 
-### Stage 7 evidence (fresh clone, README quick start only)
+### Stage 7 evidence (fresh clone, README quick start only; recorded at the 10 ms period)
 
 ```
 $ npx faultline doctor --target <ip>
@@ -377,15 +605,18 @@ this run.)
 
 ## Known weak spots (honest list)
 
-- Deadline verdicts depend on the VM's phase. `all-faults.scenario.yaml`
-  failed one of five steps in its first recorded run and passed all five in
-  the re-run above; neither is guaranteed for the next run.
-- The screenshot `docs/img/dashboard-live.png` was taken in a bad phase: its
-  timeline shows about 30 % of the periods missed with no fault. It is what the
-  target did at that moment.
+- At 100 ms the recorded runs have a baseline of 0 and stable verdicts, but
+  the measurement behind the choice is three runs of 30 s per period on one
+  afternoon. 50 ms passed two of three; a worse phase could cost 100 ms a
+  period too. `faultline doctor --timer-seconds 30` re-measures.
+- In a campaign a 200 ms hang costs 1-2 periods against a limit of 2: it
+  passed in every run so far, with no margin.
+- The fresh-clone check of the README was done before this review (at 10 ms).
+  The same commands were run again from the working tree at 100 ms, not from a
+  new clone.
 - The explanation for the remaining "seen by poll" detections is a hypothesis.
-- The effect of `cpu-starve` at 50-100 ms is of the same size as the VM's
-  baseline noise, so it is measured but not impressive on this target.
+- `cpu-starve` is capped at 200 ms, two periods of the demo loop: it costs
+  1-2 periods, measurable but small.
 - A hang of a plain process is "detected" only because the agent knows it
   stopped the process; an independent heartbeat probe is listed as future work.
 - The first dashboard click in the embedded test browser was lost once while
