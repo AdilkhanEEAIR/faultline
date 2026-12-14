@@ -43,4 +43,22 @@ pid_t probes_resolve_locked(const char *name, char *process, size_t len);
  * again. A no-op if `name` is not a watched component. */
 void probes_arm_recovery_locked(const char *name, unsigned id, uint64_t t_ns, pid_t old_pid);
 
+/* Marks component `name` as deliberately stopped since `t_ns` (hang fault),
+ * with the lock held: it reports "unhealthy" until probes_release(). */
+void probes_hold_locked(const char *name, uint64_t t_ns);
+
+/* Ends a hold at `t_ns` and re-evaluates the component. Takes the lock. */
+void probes_release(const char *name, uint64_t t_ns);
+
+/* Copies the probe path of a watched path component, with the lock held.
+ * Returns 1, or 0 if `name` is not a watched component with a path probe. */
+int probes_path_locked(const char *name, char *path, size_t len);
+
+/* Snapshot of the watched components (name and current pid). Takes the lock. */
+struct probe_info {
+    char name[32];
+    pid_t pid;
+};
+size_t probes_list(struct probe_info *out, size_t max);
+
 #endif /* FAULTD_PROBES_H */

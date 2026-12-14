@@ -13,7 +13,11 @@
  *   UNWATCH                                 forget all watched components
  *   LIST                                    processes and thread states
  *   STATS                                   control-loop and supervisor counters
+ *   BLOCKED <name>                          watched components blocked on <name>
  *   FAULT kill <name>                       SIGKILL a component or process
+ *   FAULT hang <name> <ms>                  SIGSTOP, SIGCONT after <ms>
+ *   FAULT cpu-starve <prio> <ms>            bounded busy threads on every CPU
+ *   FAULT slow-reply <name> <ms> <count>    demo driver hook: delayed replies
  *   QUIT                                    close the connection
  *
  * Usage: faultd [-p port] [-v]   (must run as root: it signals and inspects
@@ -37,6 +41,7 @@
 #include <sys/utsname.h>
 
 #include "fl_common.h"
+#include "faults.h"
 #include "fl_status.h"
 #include "out.h"
 #include "probes.h"
@@ -45,8 +50,6 @@
 #define LINE_MAX_LEN 512
 #define MAX_ARGS     8
 #define MAX_THREADS  64
-
-static unsigned next_fault_id = 1;
 
 static void cmd_hello(void)
 {
@@ -196,52 +199,50 @@ static void cmd_stats(void)
     out_sb(&sb);
 }
 
-static void fault_kill(const char *name)
+/* Which watched components have a thread SEND- or REPLY-blocked on `name`?
+ * This is the "who is stuck waiting for the faulted component" half of the
+ * blast-radius matrix. */
+static void cmd_blocked(int argc, char **argv)
 {
-    char process[FL_PROC_NAME_LEN];
-
-    probes_lock();
-    pid_t pid = probes_resolve_locked(name, process, sizeof(process));
-    if (pid <= 0) {
-        probes_unlock();
-        out_error("FAULT", "target process is not running");
-        return;
-    }
-    /* Never take down the kernel/process manager or the agent itself. */
-    if (pid == 1 || pid == getpid()) {
-        probes_unlock();
-        out_error("FAULT", "refusing to kill this process");
-        return;
-    }
-
-    const unsigned id = next_fault_id++;
-    const uint64_t t_ns = fl_now_ns();
-    if (kill(pid, SIGKILL) == -1) {
-        int err = errno;
-        probes_unlock();
-        out_error("FAULT", strerror(err));
-        return;
-    }
-    probes_arm_recovery_locked(name, id, t_ns, pid);
-
+    struct probe_info infos[16];
+    struct fl_thread threads[MAX_THREADS];
     struct sbuf sb;
-    sb_init(&sb);
-    sb_printf(&sb, "{\"type\":\"fault\",\"id\":%u,\"kind\":\"kill\",\"target\":", id);
-    sb_json_str(&sb, name);
-    sb_printf(&sb, ",\"process\":");
-    sb_json_str(&sb, process);
-    sb_printf(&sb, ",\"pid\":%d,\"t\":%llu}", (int)pid, (unsigned long long)t_ns);
-    out_sb(&sb);
-    probes_unlock();
-}
 
-static void cmd_fault(int argc, char **argv)
-{
-    if (argc == 3 && strcmp(argv[1], "kill") == 0) {
-        fault_kill(argv[2]);
-    } else {
-        out_error("FAULT", "usage: FAULT kill <name>");
+    if (argc != 2) {
+        out_error("BLOCKED", "usage: BLOCKED <name>");
+        return;
     }
+    size_t n = probes_list(infos, sizeof(infos) / sizeof(infos[0]));
+    pid_t on_pid = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (strcmp(infos[i].name, argv[1]) == 0) {
+            on_pid = infos[i].pid;
+        }
+    }
+
+    sb_init(&sb);
+    sb_printf(&sb, "{\"type\":\"blocked\",\"t\":%llu,\"on\":", (unsigned long long)fl_now_ns());
+    sb_json_str(&sb, argv[1]);
+    sb_printf(&sb, ",\"pid\":%d,\"by\":[", (int)on_pid);
+    int first = 1;
+    for (size_t i = 0; on_pid > 0 && i < n; i++) {
+        if (infos[i].pid <= 0 || infos[i].pid == on_pid) {
+            continue;
+        }
+        int count = procs_threads(infos[i].pid, threads, MAX_THREADS);
+        for (int t = 0; t < count; t++) {
+            if (threads[t].blocked_pid != on_pid) {
+                continue;
+            }
+            sb_printf(&sb, "%s{\"name\":", first ? "" : ",");
+            sb_json_str(&sb, infos[i].name);
+            sb_printf(&sb, ",\"pid\":%d,\"tid\":%d,\"state\":\"%s\"}", (int)infos[i].pid,
+                      threads[t].tid, procs_state_name(threads[t].state));
+            first = 0;
+        }
+    }
+    sb_printf(&sb, "]}");
+    out_sb(&sb);
 }
 
 /* Returns 1 when the client asked to close the connection. */
@@ -273,8 +274,10 @@ static int handle_line(char *line)
         cmd_list();
     } else if (strcmp(cmd, "STATS") == 0) {
         cmd_stats();
+    } else if (strcmp(cmd, "BLOCKED") == 0) {
+        cmd_blocked(argc, argv);
     } else if (strcmp(cmd, "FAULT") == 0) {
-        cmd_fault(argc, argv);
+        faults_handle(argc, argv);
     } else if (strcmp(cmd, "QUIT") == 0) {
         return 1;
     } else {

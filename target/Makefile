@@ -19,8 +19,8 @@ LDFLAGS :=
 
 COMMON_HDRS := common/fl_common.h common/fl_status.h
 STATUS_SRC  := common/fl_status.c
-FAULTD_SRC  := faultd/main.c faultd/out.c faultd/probes.c faultd/procs.c
-FAULTD_HDRS := faultd/out.h faultd/probes.h faultd/procs.h
+FAULTD_SRC  := faultd/main.c faultd/faults.c faultd/out.c faultd/probes.c faultd/procs.c
+FAULTD_HDRS := faultd/faults.h faultd/out.h faultd/probes.h faultd/procs.h
 
 PROGRAMS := hello sensor_drv actuator_drv controller supervisor flstat fljitter faultd
 

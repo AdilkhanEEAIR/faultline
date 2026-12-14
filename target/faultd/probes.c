@@ -81,6 +81,8 @@ struct probe {
     uint64_t last_scan_ns; /* process probes: time of the last full /proc scan */
     pid_t fault_pid;
     uint64_t death_ns; /* when procnto reported the death of fault_pid, or 0 */
+    uint64_t release_ns; /* when a hang was released, or 0 */
+    int held;            /* stopped on purpose by a hang fault */
     int seen_unhealthy;
 };
 
@@ -259,6 +261,10 @@ static void emit_recovered(const struct probe *p, uint64_t t_ns)
         /* Splits the recovery into "fault -> process gone" and the rest. */
         sb_printf(&sb, ",\"death_t\":%llu", (unsigned long long)p->death_ns);
     }
+    if (p->release_ns != 0) {
+        /* Hang: when the process was allowed to run again. */
+        sb_printf(&sb, ",\"release_t\":%llu", (unsigned long long)p->release_ns);
+    }
     sb_printf(&sb, ",\"t\":%llu,\"recovery_ns\":%llu}", (unsigned long long)t_ns,
               (unsigned long long)(t_ns - p->fault_ns));
     out_sb(&sb);
@@ -267,7 +273,9 @@ static void emit_recovered(const struct probe *p, uint64_t t_ns)
 /* Re-evaluates one probe and emits what changed. Lock held. */
 static void update(struct probe *p, const char *cause)
 {
-    int healthy = p->kind == PROBE_PATH ? eval_path(p) : eval_process(p);
+    /* A component the agent itself has stopped is down by definition; probing
+     * it would only block on a process that cannot answer. */
+    int healthy = p->held ? 0 : (p->kind == PROBE_PATH ? eval_path(p) : eval_process(p));
     uint64_t t_ns = fl_now_ns();
 
     if (healthy != p->healthy) {
@@ -526,6 +534,57 @@ void probes_arm_recovery_locked(const char *name, unsigned id, uint64_t t_ns, pi
         p->fault_ns = t_ns;
         p->fault_pid = old_pid;
         p->death_ns = 0;
+        p->release_ns = 0;
         p->seen_unhealthy = 0;
     }
+}
+
+void probes_hold_locked(const char *name, uint64_t t_ns)
+{
+    struct probe *p = find_probe(name);
+
+    if (p != NULL) {
+        p->held = 1;
+        p->seen_unhealthy = 1;
+        if (p->healthy != 0) {
+            p->healthy = 0;
+            emit_probe(p, "fault", t_ns);
+        }
+    }
+}
+
+void probes_release(const char *name, uint64_t t_ns)
+{
+    pthread_mutex_lock(&lock);
+    struct probe *p = find_probe(name);
+    if (p != NULL) {
+        p->held = 0;
+        p->release_ns = t_ns;
+        update(p, "release");
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+int probes_path_locked(const char *name, char *path, size_t len)
+{
+    const struct probe *p = find_probe(name);
+
+    if (p == NULL || p->kind != PROBE_PATH) {
+        return 0;
+    }
+    snprintf(path, len, "%s", p->path);
+    return 1;
+}
+
+size_t probes_list(struct probe_info *out, size_t max)
+{
+    pthread_mutex_lock(&lock);
+    size_t n = nprobes < max ? nprobes : max;
+    for (size_t i = 0; i < n; i++) {
+        /* Both are NAME_LEN bytes and the source is NUL-terminated. */
+        memcpy(out[i].name, probes[i].name, sizeof(out[i].name));
+        out[i].pid = probes[i].pid;
+    }
+    pthread_mutex_unlock(&lock);
+    return n;
 }
