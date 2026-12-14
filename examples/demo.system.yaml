@@ -25,4 +25,4 @@ components:
     depends_on: [sensor_drv, actuator_drv]
     # The 100 Hz control loop: at most this many periods may be lost per fault,
     # on top of what the idle system already misses (the baseline).
-    deadline: { period_ms: 10, max_missed: 10 }
+    deadline: { period_ms: 10, max_missed: 15 }

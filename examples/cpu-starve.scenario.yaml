@@ -1,0 +1,11 @@
+# Keep every CPU busy for 100 ms at priority 33: above the control loop (30),
+# below the agent (35) and the supervisor (40). The hog is bounded by the CPU
+# cycle counter and capped at 200 ms by the agent.
+name: cpu-starve
+system: demo.system.yaml
+steps:
+  - fault: cpu-starve
+    priority: 33
+    duration_ms: 100
+    expect:
+      missed_deadlines_max: 25

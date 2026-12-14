@@ -1,0 +1,23 @@
+# Every fault type in one run.
+name: all-faults
+system: demo.system.yaml
+steps:
+  - fault: kill
+    target: sensor_drv
+  - fault: kill
+    target: controller
+    # Killing the loop itself costs every period until its replacement runs.
+    expect: { recovered_within_ms: 100, missed_deadlines_max: 25 }
+  - fault: hang
+    target: actuator_drv
+    duration_ms: 200
+    expect: { recovered_within_ms: 100, missed_deadlines_max: 40 }
+  - fault: slow-reply
+    target: sensor_drv
+    delay_ms: 20
+    count: 10
+    expect: { missed_deadlines_max: 30 }
+  - fault: cpu-starve
+    priority: 33
+    duration_ms: 100
+    expect: { missed_deadlines_max: 25 }

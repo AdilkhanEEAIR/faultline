@@ -1,0 +1,12 @@
+# Make the sensor driver answer its next 10 reads 20 ms late each.
+# This uses a TEST HOOK of the demo driver (a devctl it implements for this
+# purpose, see target/common/fl_common.h); a driver without the hook rejects it.
+name: slow-sensor
+system: demo.system.yaml
+steps:
+  - fault: slow-reply
+    target: sensor_drv
+    delay_ms: 20
+    count: 10
+    expect:
+      missed_deadlines_max: 30

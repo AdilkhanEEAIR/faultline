@@ -1,0 +1,12 @@
+# Stop the sensor driver for 200 ms (SIGSTOP ... SIGCONT) and verify that it
+# answers again right after it is released, and how many control periods the
+# stall costs. Nobody restarts a hung driver: its clients just wait.
+name: hang-sensor
+system: demo.system.yaml
+steps:
+  - fault: hang
+    target: sensor_drv
+    duration_ms: 200
+    expect:
+      recovered_within_ms: 100   # release -> answering again
+      missed_deadlines_max: 40   # a 200 ms stall is about 20 periods of 10 ms
