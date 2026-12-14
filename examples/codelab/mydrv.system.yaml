@@ -1,0 +1,6 @@
+# System map for the codelab: one resource manager.
+name: codelab
+components:
+  - name: mydrv
+    probe: { type: path, path: /dev/mydrv }   # healthy when the driver answers a message
+    budget_ms: 200                            # it must be back within 200 ms

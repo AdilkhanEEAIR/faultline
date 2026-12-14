@@ -1,0 +1,7 @@
+﻿# Stop the driver for 300 ms and check that it answers again once released.
+name: hang-mydrv
+system: mydrv.system.yaml
+steps:
+  - fault: hang
+    target: mydrv
+    duration_ms: 300

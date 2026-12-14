@@ -1,0 +1,6 @@
+# Kill the driver and check that it is back within its budget.
+name: kill-mydrv
+system: mydrv.system.yaml
+steps:
+  - fault: kill
+    target: mydrv
