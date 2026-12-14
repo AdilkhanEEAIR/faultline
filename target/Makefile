@@ -20,7 +20,7 @@ LDFLAGS :=
 COMMON_HDRS := common/fl_common.h common/fl_status.h
 STATUS_SRC  := common/fl_status.c
 
-PROGRAMS := hello sensor_drv actuator_drv controller supervisor flstat
+PROGRAMS := hello sensor_drv actuator_drv controller supervisor flstat fljitter
 
 BINS := $(addprefix $(OUT)/,$(PROGRAMS))
 
@@ -44,3 +44,6 @@ $(OUT)/supervisor: demo/supervisor.c $(STATUS_SRC) $(COMMON_HDRS)
 
 $(OUT)/flstat: tools/flstat.c $(STATUS_SRC) $(COMMON_HDRS)
 	$(CC) $(CFLAGS) -o $@ tools/flstat.c $(STATUS_SRC) $(LDFLAGS)
+
+$(OUT)/fljitter: tools/fljitter.c common/fl_common.h
+	$(CC) $(CFLAGS) -o $@ tools/fljitter.c $(LDFLAGS)
