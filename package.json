@@ -10,11 +10,12 @@
   },
   "workspaces": [
     "host/core",
-    "host/cli"
+    "host/cli",
+    "host/dashboard"
   ],
   "scripts": {
-    "build": "tsc -b",
-    "typecheck": "tsc -b && tsc -p host/core/tsconfig.test.json",
+    "build": "tsc -b && npm run build -w @faultline/dashboard",
+    "typecheck": "tsc -b && tsc -p host/core/tsconfig.test.json && npm run typecheck -w @faultline/dashboard",
     "lint": "eslint host scripts",
     "test": "node --test \"host/*/test/*.test.ts\"",
     "build:target": "node scripts/build-target.mjs",
