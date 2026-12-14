@@ -1,10 +1,11 @@
-// Scenario runner: injects the faults of a scenario one by one and decides,
+// Fault execution and scenario runner: injects faults one by one and decides,
 // from target-side measurements only, whether each expectation was met.
-import type { ComponentSpec, FaultKind, FaultStep, Scenario, SystemMap } from './config.ts';
+import type { ComponentSpec, Expectation, FaultKind, FaultRequest, Scenario, SystemMap } from './config.ts';
 import {
   PROTOCOL_VERSION,
   type Agent,
   type AgentMessage,
+  type FaultEndMsg,
   type HelloMsg,
   type ProbeMsg,
   type RecoveredMsg,
@@ -50,7 +51,7 @@ export interface DeadlineResult {
 export interface TimelineEvent {
   /** Milliseconds relative to the fault (target clock). */
   t_ms: number;
-  type: 'fault' | 'probe' | 'recovered';
+  type: 'fault' | 'fault_end' | 'probe' | 'recovered';
   target: string;
   healthy?: boolean;
   cause?: string;
@@ -59,17 +60,26 @@ export interface TimelineEvent {
 
 export interface StepResult {
   index: number;
+  fault: FaultRequest;
   kind: FaultKind;
   target: string;
   process: string;
   pid: number;
-  budget_ms: number;
-  recovered: boolean;
-  /** Fault injected -> component healthy again. */
+  /** Recovery budget of the target component; null for system-wide faults. */
+  budget_ms: number | null;
+  /** null for faults that do not take a component down (cpu-starve, slow-reply). */
+  recovered: boolean | null;
+  /** What the budget is compared with. kill: fault -> healthy. hang: release -> healthy. */
   recovery_ms: number | null;
-  /** Fault injected -> process manager reported the old process dead. */
+  /** Fault injected -> component healthy again, whatever the fault. */
+  outage_ms: number | null;
+  /** Fault injected -> process manager reported the old process dead (kill). */
   death_ms: number | null;
   new_pid: number | null;
+  /** Components seen SEND/REPLY-blocked on the target while it hung. */
+  blocked: string[];
+  /** Other components that reported unhealthy during the fault. */
+  disturbed: string[];
   deadline: DeadlineResult | null;
   checks: Check[];
   verdict: 'PASS' | 'FAIL';
@@ -98,8 +108,46 @@ export interface RunOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
-const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-const ms = (ns: number): number => Math.round(ns / 1e3) / 1e3;
+/**
+ * Source of deadline measurements around one fault. The scenario runner takes
+ * explicit STATS samples; the live session answers from its sample history.
+ */
+export interface DeadlineMeter {
+  /** Called before the fault; may take time to observe a baseline. */
+  begin(): Promise<void>;
+  /** Called after the settle time; `faultT` is the target time of the fault. */
+  end(faultT: number): Promise<DeadlineResult | null>;
+}
+
+export const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+export const nsToMs = (ns: number): number => Math.round(ns / 1e3) / 1e3;
+
+export function faultLabel(f: FaultRequest): string {
+  switch (f.kind) {
+    case 'hang':
+      return `hang ${f.target} ${f.duration_ms} ms`;
+    case 'cpu-starve':
+      return `cpu-starve prio ${f.priority} ${f.duration_ms} ms`;
+    case 'slow-reply':
+      return `slow-reply ${f.target} ${f.count} x ${f.delay_ms} ms`;
+    default:
+      return `kill ${f.target}`;
+  }
+}
+
+/** The wire command for a fault. */
+export function faultCommand(f: FaultRequest): string {
+  switch (f.kind) {
+    case 'hang':
+      return `FAULT hang ${f.target} ${f.duration_ms}`;
+    case 'cpu-starve':
+      return `FAULT cpu-starve ${f.priority} ${f.duration_ms}`;
+    case 'slow-reply':
+      return `FAULT slow-reply ${f.target} ${f.delay_ms} ${f.count}`;
+    default:
+      return `FAULT kill ${f.target}`;
+  }
+}
 
 function watchCommand(c: ComponentSpec): string {
   return c.probe.type === 'path'
@@ -108,13 +156,14 @@ function watchCommand(c: ComponentSpec): string {
 }
 
 /** Introduces the agent to the system map; fails unless everything is healthy. */
-export async function watchSystem(agent: Agent, system: SystemMap): Promise<void> {
+export async function watchSystem(agent: Agent, system: SystemMap): Promise<ProbeMsg[]> {
   await agent.request('UNWATCH', 'ok');
+  const initial: ProbeMsg[] = [];
   for (const component of system.components) {
-    let initial: ProbeMsg | undefined;
+    let first: ProbeMsg | undefined;
     const unsubscribe = agent.onMessage((msg) => {
-      if (msg.type === 'probe' && msg.target === component.name && initial === undefined) {
-        initial = msg;
+      if (msg.type === 'probe' && msg.target === component.name && first === undefined) {
+        first = msg;
       }
     });
     try {
@@ -122,12 +171,14 @@ export async function watchSystem(agent: Agent, system: SystemMap): Promise<void
     } finally {
       unsubscribe();
     }
-    if (initial === undefined || !initial.healthy) {
+    if (first === undefined || !first.healthy) {
       throw new RunError(
         `component "${component.name}" is not healthy before the run; start the system first`,
       );
     }
+    initial.push(first);
   }
+  return initial;
 }
 
 export async function hello(agent: Agent): Promise<HelloMsg> {
@@ -153,140 +204,205 @@ export function missedBetween(before: StatsMsg, after: StatsMsg, faultT: number)
   return { missed: down + after.missed, restarted: true };
 }
 
-function isRecovered(id: number) {
-  return (msg: AgentMessage): msg is RecoveredMsg => msg.type === 'recovered' && msg.id === id;
+/** Combines a baseline and a fault window into a deadline verdict input. */
+export function deadlineResult(
+  periodMs: number,
+  baselineWindowNs: number,
+  baselineMissed: number,
+  windowNs: number,
+  missed: number,
+  restarted: boolean,
+): DeadlineResult {
+  const expected = baselineWindowNs > 0 ? (baselineMissed * windowNs) / baselineWindowNs : 0;
+  return {
+    period_ms: periodMs,
+    baseline_window_ms: nsToMs(baselineWindowNs),
+    baseline_missed: baselineMissed,
+    window_ms: nsToMs(windowNs),
+    missed,
+    expected_from_baseline: Math.round(expected * 10) / 10,
+    excess: Math.max(0, Math.round(missed - expected)),
+    loop_restarted: restarted,
+  };
 }
 
-async function runStep(
+/** Deadline meter that takes explicit STATS samples around the fault. */
+export function statsMeter(agent: Agent, baselineMs: number, sleep: (ms: number) => Promise<void>): DeadlineMeter {
+  let first: StatsMsg | null = null;
+  let last: StatsMsg | null = null;
+  return {
+    async begin() {
+      first = await agent.request('STATS', 'stats');
+      await sleep(baselineMs);
+      last = await agent.request('STATS', 'stats');
+    },
+    async end(faultT) {
+      if (first === null || last === null) {
+        return null;
+      }
+      const after = await agent.request('STATS', 'stats');
+      const base = missedBetween(first, last, first.t);
+      const during = missedBetween(last, after, faultT);
+      return deadlineResult(
+        after.period_us / 1000,
+        last.t - first.t,
+        base.missed,
+        after.t - last.t,
+        during.missed,
+        during.restarted,
+      );
+    },
+  };
+}
+
+const isTimeout = (err: unknown): boolean => err instanceof Error && err.message.startsWith('timed out');
+
+/**
+ * Injects one fault, waits until its effect is over, and evaluates it.
+ * `meter` is null when the system has no control loop to observe.
+ */
+export async function runFault(
   agent: Agent,
   system: SystemMap,
-  scenario: Scenario,
-  step: FaultStep,
+  fault: FaultRequest,
+  expect: Expectation,
   index: number,
-  opts: Required<RunOptions>,
+  settleMs: number,
+  meter: DeadlineMeter | null,
+  sleep: (ms: number) => Promise<void> = defaultSleep,
 ): Promise<StepResult> {
-  const component = system.components.find((c) => c.name === step.target);
-  if (component === undefined) {
-    throw new RunError(`step ${index + 1}: unknown component "${step.target}"`);
-  }
-  const loop = system.components.find((c) => c.deadline !== undefined);
-  const checkDeadlines = loop !== undefined && step.expect.missed_deadlines_max !== undefined;
+  const component = system.components.find((c) => c.name === fault.target);
+  const takesDown = fault.kind === 'kill' || fault.kind === 'hang';
 
-  // Baseline: what the system misses with no fault injected.
-  let baseline: { first: StatsMsg; last: StatsMsg } | null = null;
-  if (checkDeadlines) {
-    const first = await agent.request('STATS', 'stats');
-    await opts.sleep(scenario.baseline_ms);
-    baseline = { first, last: await agent.request('STATS', 'stats') };
+  if (meter !== null) {
+    await meter.begin();
   }
 
-  const events: TimelineEvent[] = [];
-  let faultT = 0;
   const buffered: AgentMessage[] = [];
   const unsubscribe = agent.onMessage((msg) => {
-    if (msg.type === 'probe' || msg.type === 'recovered') {
+    if (msg.type === 'probe' || msg.type === 'recovered' || msg.type === 'fault_end') {
       buffered.push(msg);
     }
   });
 
   try {
-    opts.log(`  inject ${step.fault} -> ${step.target}`);
+    const injected = await agent.request(faultCommand(fault), 'fault');
+    const isRecovered = (msg: AgentMessage): msg is RecoveredMsg => msg.type === 'recovered' && msg.id === injected.id;
+    const isEnd = (msg: AgentMessage): msg is FaultEndMsg => msg.type === 'fault_end' && msg.id === injected.id;
+    const activeMs = fault.kind === 'slow-reply' ? (fault.delay_ms ?? 0) * (fault.count ?? 0) : (fault.duration_ms ?? 0);
     // Generous upper bound: the verdict needs the real recovery time even when
     // it is far over budget.
-    const waitMs = Math.max(step.expect.recovered_within_ms * 20, 3000);
-    const fault = await agent.request(`FAULT ${step.fault} ${step.target}`, 'fault');
-    faultT = fault.t;
-    events.push({ t_ms: 0, type: 'fault', target: step.target, pid: fault.pid });
+    const waitMs = activeMs + Math.max(expect.recovered_within_ms * 20, 3000);
 
-    let recovered: RecoveredMsg | null = buffered.find(isRecovered(fault.id)) ?? null;
-    if (recovered === null) {
-      try {
-        recovered = await agent.waitFor(isRecovered(fault.id), waitMs);
-      } catch (err) {
-        if (!(err instanceof Error) || !err.message.startsWith('timed out')) {
+    // While a component hangs, ask who is blocked on it.
+    let blocked: string[] = [];
+    if (fault.kind === 'hang') {
+      await sleep(Math.min(activeMs / 2, 100));
+      const reply = await agent.request(`BLOCKED ${fault.target}`, 'blocked').catch(() => null);
+      blocked = [...new Set(reply?.by.map((b) => b.name) ?? [])];
+    }
+
+    let recovered: RecoveredMsg | null = null;
+    if (takesDown) {
+      recovered = buffered.find(isRecovered) ?? null;
+      if (recovered === null) {
+        recovered = await agent.waitFor(isRecovered, waitMs).catch((err: unknown) => {
+          if (isTimeout(err)) {
+            return null;
+          }
           throw err;
-        }
+        });
       }
+    } else if (fault.kind === 'cpu-starve') {
+      if (buffered.find(isEnd) === undefined) {
+        await agent.waitFor(isEnd, waitMs).catch(() => null);
+      }
+    } else {
+      // slow-reply: the agent cannot see when the driver has used up its
+      // delayed replies; wait for the longest it can take.
+      await sleep(activeMs);
     }
 
-    await opts.sleep(scenario.settle_ms);
+    await sleep(settleMs);
+    const deadline = meter === null ? null : await meter.end(injected.t);
 
-    let deadline: DeadlineResult | null = null;
-    if (baseline !== null && loop?.deadline !== undefined) {
-      const after = await agent.request('STATS', 'stats');
-      const baseWindowNs = baseline.last.t - baseline.first.t;
-      const base = missedBetween(baseline.first, baseline.last, baseline.first.t);
-      const windowNs = after.t - baseline.last.t;
-      const during = missedBetween(baseline.last, after, faultT);
-      const expected = baseWindowNs > 0 ? (base.missed * windowNs) / baseWindowNs : 0;
-      deadline = {
-        period_ms: after.period_us / 1000,
-        baseline_window_ms: ms(baseWindowNs),
-        baseline_missed: base.missed,
-        window_ms: ms(windowNs),
-        missed: during.missed,
-        expected_from_baseline: Math.round(expected * 10) / 10,
-        excess: Math.max(0, Math.round(during.missed - expected)),
-        loop_restarted: during.restarted,
-      };
-    }
-
+    const events: TimelineEvent[] = [{ t_ms: 0, type: 'fault', target: fault.target, pid: injected.pid }];
     for (const msg of buffered) {
       if (msg.type === 'probe') {
-        events.push({
-          t_ms: ms(msg.t - faultT),
-          type: 'probe',
-          target: msg.target,
-          healthy: msg.healthy,
-          cause: msg.cause,
-          pid: msg.pid,
-        });
-      } else if (msg.type === 'recovered') {
-        events.push({ t_ms: ms(msg.t - faultT), type: 'recovered', target: msg.target, pid: msg.pid });
+        events.push({ t_ms: nsToMs(msg.t - injected.t), type: 'probe', target: msg.target, healthy: msg.healthy, cause: msg.cause, pid: msg.pid });
+      } else if (msg.type === 'recovered' && msg.id === injected.id) {
+        events.push({ t_ms: nsToMs(msg.t - injected.t), type: 'recovered', target: msg.target, pid: msg.pid });
+      } else if (msg.type === 'fault_end' && msg.id === injected.id) {
+        events.push({ t_ms: nsToMs(msg.t - injected.t), type: 'fault_end', target: fault.target });
       }
     }
     events.sort((a, b) => a.t_ms - b.t_ms);
+    const disturbed = [
+      ...new Set(events.filter((e) => e.type === 'probe' && e.healthy === false && e.target !== fault.target && e.t_ms >= 0).map((e) => e.target)),
+    ];
 
-    const recoveryMs = recovered === null ? null : ms(recovered.recovery_ns);
-    const checks: Check[] = [
-      {
+    const outageMs = recovered === null ? null : nsToMs(recovered.recovery_ns);
+    // A hang is over when the process is released; the budget covers what
+    // happens after that.
+    const recoveryMs =
+      recovered === null ? null : fault.kind === 'hang' && recovered.release_t !== undefined ? nsToMs(recovered.t - recovered.release_t) : outageMs;
+
+    const checks: Check[] = [];
+    if (takesDown) {
+      const limit = expect.recovered_within_ms;
+      checks.push({
         name: 'recovered_within_ms',
-        pass: recoveryMs !== null && recoveryMs <= step.expect.recovered_within_ms,
+        pass: recoveryMs !== null && recoveryMs <= limit,
         actual: recoveryMs,
-        limit: step.expect.recovered_within_ms,
+        limit,
         unit: 'ms',
         detail:
           recoveryMs === null
-            ? `${step.target} did not recover within ${waitMs} ms`
-            : `${step.target} healthy again ${recoveryMs} ms after the fault (budget ${step.expect.recovered_within_ms} ms)`,
-      },
-    ];
-    if (deadline !== null && step.expect.missed_deadlines_max !== undefined) {
+            ? `${fault.target} did not recover within ${waitMs} ms`
+            : fault.kind === 'hang'
+              ? `${fault.target} answered again ${recoveryMs} ms after it was released (budget ${limit} ms); unavailable for ${outageMs} ms in total`
+              : `${fault.target} healthy again ${recoveryMs} ms after the fault (budget ${limit} ms)`,
+      });
+    } else {
+      checks.push({
+        name: 'components_stayed_healthy',
+        pass: disturbed.length === 0,
+        actual: disturbed.length,
+        limit: 0,
+        unit: 'components',
+        detail: disturbed.length === 0 ? 'no watched component became unhealthy' : `became unhealthy: ${disturbed.join(', ')}`,
+      });
+    }
+    if (deadline !== null && expect.missed_deadlines_max !== undefined) {
       checks.push({
         name: 'missed_deadlines_max',
-        pass: deadline.excess <= step.expect.missed_deadlines_max,
+        pass: deadline.excess <= expect.missed_deadlines_max,
         actual: deadline.excess,
-        limit: step.expect.missed_deadlines_max,
+        limit: expect.missed_deadlines_max,
         unit: 'periods',
         detail:
           `${deadline.missed} missed in ${deadline.window_ms} ms, ` +
           `${deadline.expected_from_baseline} expected from the baseline ` +
           `(${deadline.baseline_missed} in ${deadline.baseline_window_ms} ms): ` +
-          `${deadline.excess} attributed to the fault (max ${step.expect.missed_deadlines_max})`,
+          `${deadline.excess} attributed to the fault (max ${expect.missed_deadlines_max})`,
       });
     }
 
     return {
       index,
-      kind: step.fault,
-      target: step.target,
-      process: fault.process,
-      pid: fault.pid,
-      budget_ms: component.budget_ms,
-      recovered: recovered !== null,
+      fault,
+      kind: fault.kind,
+      target: fault.target,
+      process: injected.process,
+      pid: injected.pid,
+      budget_ms: component?.budget_ms ?? null,
+      recovered: takesDown ? recovered !== null : null,
       recovery_ms: recoveryMs,
-      death_ms: recovered?.death_t === undefined ? null : ms(recovered.death_t - recovered.fault_t),
+      outage_ms: outageMs,
+      death_ms: recovered?.death_t === undefined ? null : nsToMs(recovered.death_t - recovered.fault_t),
       new_pid: recovered?.pid ?? null,
+      blocked,
+      disturbed,
       deadline,
       checks,
       verdict: checks.every((c) => c.pass) ? 'PASS' : 'FAIL',
@@ -297,16 +413,37 @@ async function runStep(
   }
 }
 
+/** Default expectations of a fault, taken from the system map. */
+export function defaultExpectation(system: SystemMap, fault: FaultRequest): Expectation {
+  const component = system.components.find((c) => c.name === fault.target);
+  const loop = system.components.find((c) => c.deadline !== undefined);
+  const expect: Expectation = { recovered_within_ms: component?.budget_ms ?? 1 };
+  if (loop?.deadline !== undefined) {
+    expect.missed_deadlines_max = loop.deadline.max_missed;
+  }
+  return expect;
+}
+
+export function hasControlLoop(system: SystemMap): boolean {
+  return system.components.some((c) => c.deadline !== undefined);
+}
+
+export function summarize(steps: StepResult[]): { verdict: 'PASS' | 'FAIL'; summary: RunResult['summary'] } {
+  const passed = steps.filter((s) => s.verdict === 'PASS').length;
+  return {
+    verdict: passed === steps.length ? 'PASS' : 'FAIL',
+    summary: { steps: steps.length, passed, failed: steps.length - passed },
+  };
+}
+
 export async function runScenario(
   agent: Agent,
   system: SystemMap,
   scenario: Scenario,
   options: RunOptions = {},
 ): Promise<RunResult> {
-  const opts: Required<RunOptions> = {
-    log: options.log ?? (() => undefined),
-    sleep: options.sleep ?? defaultSleep,
-  };
+  const log = options.log ?? (() => undefined);
+  const sleep = options.sleep ?? defaultSleep;
   const startedAt = new Date();
   const begin = performance.now();
 
@@ -316,11 +453,15 @@ export async function runScenario(
   const steps: StepResult[] = [];
   try {
     for (const [index, step] of scenario.steps.entries()) {
-      opts.log(`step ${index + 1}/${scenario.steps.length}: ${step.fault} ${step.target}`);
-      const result = await runStep(agent, system, scenario, step, index, opts);
+      log(`step ${index + 1}/${scenario.steps.length}: ${faultLabel(step.fault)}`);
+      const meter =
+        hasControlLoop(system) && step.expect.missed_deadlines_max !== undefined
+          ? statsMeter(agent, scenario.baseline_ms, sleep)
+          : null;
+      const result = await runFault(agent, system, step.fault, step.expect, index, scenario.settle_ms, meter, sleep);
       steps.push(result);
       for (const check of result.checks) {
-        opts.log(`  ${check.pass ? 'PASS' : 'FAIL'}  ${check.name}: ${check.detail}`);
+        log(`  ${check.pass ? 'PASS' : 'FAIL'}  ${check.name}: ${check.detail}`);
       }
     }
   } finally {
@@ -328,7 +469,6 @@ export async function runScenario(
     await agent.request('UNWATCH', 'ok').catch(() => undefined);
   }
 
-  const passed = steps.filter((s) => s.verdict === 'PASS').length;
   return {
     tool: 'faultline',
     version: TOOL_VERSION,
@@ -339,7 +479,6 @@ export async function runScenario(
     agent: { version: target.version, protocol: target.protocol },
     target: { os: target.os, release: target.qnx, machine: target.machine, hostname: target.host },
     steps,
-    verdict: passed === steps.length ? 'PASS' : 'FAIL',
-    summary: { steps: steps.length, passed, failed: steps.length - passed },
+    ...summarize(steps),
   };
 }

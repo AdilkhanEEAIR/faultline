@@ -1,6 +1,7 @@
 // Report writers: JSON (machine-readable, complete), JUnit XML (CI systems)
 // and a self-contained HTML page (humans).
-import type { RunResult, StepResult } from './runner.ts';
+import type { CampaignResult } from './campaign.ts';
+import { faultLabel, type RunResult, type StepResult } from './runner.ts';
 
 export function toJson(run: RunResult): string {
   return `${JSON.stringify(run, null, 2)}\n`;
@@ -20,7 +21,7 @@ export function toJUnit(run: RunResult): string {
   const cases = run.steps.flatMap((step) =>
     step.checks.map((check) => {
       const classname = `${run.scenario}.step${step.index + 1}_${step.kind}_${step.target}`;
-      const time = ((step.recovery_ms ?? 0) / 1000).toFixed(6);
+      const time = ((step.outage_ms ?? 0) / 1000).toFixed(6);
       const open = `    <testcase classname="${xml(classname)}" name="${xml(check.name)}" time="${time}"`;
       if (check.pass) {
         return `${open}>\n      <system-out>${xml(check.detail)}</system-out>\n    </testcase>`;
@@ -56,9 +57,14 @@ export function toJUnit(run: RunResult): string {
 
 const fmt = (value: number | null, digits = 1): string => (value === null ? 'n/a' : value.toFixed(digits));
 
+const IMPACT_CLASS = { none: 'i-none', minor: 'i-minor', major: 'i-major', down: 'i-down' } as const;
+
 /** Horizontal recovery bar: fault -> process gone -> healthy, against the budget. */
 function recoveryBar(step: StepResult): string {
-  const limit = step.checks.find((c) => c.name === 'recovered_within_ms')?.limit ?? step.budget_ms;
+  if (step.recovered === null) {
+    return '';
+  }
+  const limit = step.checks.find((c) => c.name === 'recovered_within_ms')?.limit ?? step.budget_ms ?? 0;
   const recovery = step.recovery_ms;
   const scale = Math.max(limit, recovery ?? limit) * 1.2;
   const width = 640;
@@ -104,6 +110,8 @@ function stepHtml(step: StepResult): string {
           ? `fault injected (pid ${e.pid ?? '?'})`
           : e.type === 'recovered'
             ? `recovered (pid ${e.pid ?? '?'})`
+            : e.type === 'fault_end'
+            ? 'fault released'
             : `${e.healthy ? 'healthy' : 'unhealthy'}${e.cause ? ` &middot; seen by ${xml(e.cause)}` : ''}`;
       const cls = e.type === 'fault' ? 'ev-fault' : e.healthy === false ? 'ev-down' : 'ev-up';
       return `<tr class="${cls}"><td class="num">${e.t_ms >= 0 ? '+' : ''}${e.t_ms.toFixed(3)} ms</td><td class="mono">${xml(e.target)}</td><td>${what}</td></tr>`;
@@ -122,13 +130,13 @@ function stepHtml(step: StepResult): string {
 
   return `<section class="card">
     <header>
-      <div><span class="step-no">Step ${step.index + 1}</span><h2><span class="kind">${xml(step.kind)}</span> ${xml(step.target)}</h2></div>
+      <div><span class="step-no">Step ${step.index + 1}</span><h2><span class="kind">${xml(step.kind)}</span> ${xml(faultLabel(step.fault).slice(step.kind.length + 1))}</h2></div>
       <span class="pill big ${step.verdict === 'PASS' ? 'pass' : 'fail'}">${step.verdict}</span>
     </header>
     <div class="facts">
-      <div><span>Recovery time</span><b>${fmt(step.recovery_ms)}<small> ms</small></b><i>fault &rarr; healthy again</i></div>
-      <div><span>Process gone after</span><b>${fmt(step.death_ms)}<small> ms</small></b><i>fault &rarr; death reported</i></div>
-      <div><span>Process</span><b class="mono small">${xml(step.process)}</b><i>pid ${step.pid} &rarr; ${step.new_pid ?? 'n/a'}</i></div>
+      <div><span>Recovery time</span><b>${fmt(step.recovery_ms)}<small> ms</small></b><i>${step.kind === 'hang' ? 'released &rarr; answering again' : step.recovered === null ? 'this fault takes no component down' : 'fault &rarr; healthy again'}</i></div>
+      <div><span>${step.kind === 'kill' ? 'Process gone after' : 'Unavailable for'}</span><b>${fmt(step.kind === 'kill' ? step.death_ms : step.outage_ms)}<small> ms</small></b><i>${step.kind === 'kill' ? 'fault &rarr; death reported' : 'fault &rarr; healthy again'}</i></div>
+      <div><span>Process</span><b class="mono small">${xml(step.process)}</b><i>${step.blocked.length > 0 ? `blocked on it: ${xml(step.blocked.join(', '))}` : `pid ${step.pid} &rarr; ${step.new_pid ?? 'n/a'}`}</i></div>
     </div>
     ${recoveryBar(step)}
     ${deadline}
@@ -177,39 +185,26 @@ td{padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
 details{margin-top:12px}summary{cursor:pointer;color:var(--muted);font-size:13px}
 .events td{border-bottom:1px solid #18202e;padding:5px 8px}.ev-fault td{color:var(--fail)}.ev-down td:last-child{color:var(--warn)}.ev-up td:last-child{color:var(--pass)}
 footer{color:var(--muted);font-size:12px;margin-top:28px;border-top:1px solid var(--line);padding-top:14px}
+.matrix th,.matrix td{text-align:center}.matrix .rowhead{text-align:left;text-transform:none;letter-spacing:0;font-size:14px;color:var(--text);white-space:nowrap}
+.heat{font-family:ui-monospace,Consolas,monospace;font-size:13px;border-radius:6px;padding:8px 10px}
+.i-none{background:rgba(52,211,153,.10);color:var(--pass)}.i-minor{background:rgba(251,191,36,.16);color:var(--warn)}.i-major{background:rgba(248,113,113,.22);color:var(--fail)}.i-down{background:rgba(248,113,113,.45);color:#fff}
+.heat.self{outline:1px solid var(--accent);outline-offset:-3px}
+.legend{font-size:12px;margin-top:14px}.legend .heat{padding:2px 8px;margin-right:4px}
 @media(max-width:720px){.facts,.summary{grid-template-columns:1fr 1fr}}
 `;
 
-export function toHtml(run: RunResult): string {
-  const worst = run.steps.reduce<number | null>(
-    (max, s) => (s.recovery_ms === null ? max : Math.max(max ?? 0, s.recovery_ms)),
-    null,
-  );
+function page(title: string, verdict: string, body: string, run: RunResult): string {
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>FaultLine report - ${xml(run.scenario)} - ${run.verdict}</title>
+<title>FaultLine report - ${xml(title)} - ${verdict}</title>
 <style>${STYLE}</style>
 </head>
 <body>
 <main>
-  <div class="top">
-    <div>
-      <div class="brand">FaultLine &middot; recovery report</div>
-      <h1>${xml(run.scenario)}</h1>
-      <div class="meta">System <b>${xml(run.system)}</b> &middot; target ${xml(run.target.os)} ${xml(run.target.release)} (${xml(run.target.machine)}) &middot; ${xml(run.started_at)}</div>
-    </div>
-    <span class="pill big ${run.verdict === 'PASS' ? 'pass' : 'fail'}">${run.verdict}</span>
-  </div>
-  <div class="facts summary">
-    <div><span>Faults injected</span><b>${run.summary.steps}</b><i>one per step</i></div>
-    <div><span>Budgets met</span><b>${run.summary.passed}</b><i>of ${run.summary.steps}</i></div>
-    <div><span>Budgets violated</span><b>${run.summary.failed}</b><i>${run.summary.failed === 0 ? 'none' : 'see below'}</i></div>
-    <div><span>Slowest recovery</span><b>${fmt(worst)}<small> ms</small></b><i>fault &rarr; healthy</i></div>
-  </div>
-  ${run.steps.map(stepHtml).join('\n')}
+${body}
   <footer>
     Generated by FaultLine ${xml(run.version)} (agent ${xml(run.agent.version)}, protocol ${run.agent.protocol}).
     Every time in this report is a difference of CLOCK_MONOTONIC timestamps taken on the target,
@@ -220,4 +215,59 @@ export function toHtml(run: RunResult): string {
 </body>
 </html>
 `;
+}
+
+function heading(run: RunResult, brand: string): string {
+  return `<div class="top">
+    <div>
+      <div class="brand">FaultLine &middot; ${brand}</div>
+      <h1>${xml(run.scenario)}</h1>
+      <div class="meta">System <b>${xml(run.system)}</b> &middot; target ${xml(run.target.os)} ${xml(run.target.release)} (${xml(run.target.machine)}) &middot; ${xml(run.started_at)}</div>
+    </div>
+    <span class="pill big ${run.verdict === 'PASS' ? 'pass' : 'fail'}">${run.verdict}</span>
+  </div>`;
+}
+
+export function toHtml(run: RunResult): string {
+  const worst = run.steps.reduce<number | null>(
+    (max, s) => (s.recovery_ms === null ? max : Math.max(max ?? 0, s.recovery_ms)),
+    null,
+  );
+  const body = `  ${heading(run, 'recovery report')}
+  <div class="facts summary">
+    <div><span>Faults injected</span><b>${run.summary.steps}</b><i>one per step</i></div>
+    <div><span>Budgets met</span><b>${run.summary.passed}</b><i>of ${run.summary.steps}</i></div>
+    <div><span>Budgets violated</span><b>${run.summary.failed}</b><i>${run.summary.failed === 0 ? 'none' : 'see below'}</i></div>
+    <div><span>Slowest recovery</span><b>${fmt(worst)}<small> ms</small></b><i>measured against the budget</i></div>
+  </div>
+  ${run.steps.map(stepHtml).join('\n')}`;
+  return page(run.scenario, run.verdict, body, run);
+}
+
+/** Campaign report: the blast-radius heat map, then every fault in detail. */
+export function campaignToHtml(campaign: CampaignResult): string {
+  const { run, summary } = campaign;
+  const head = campaign.components.map((c) => `<th>${xml(c)}</th>`).join('');
+  const rows = campaign.rows
+    .map((row) => {
+      const cells = row.cells
+        .map((cell) => `<td class="heat ${IMPACT_CLASS[cell.impact]}${cell.self ? ' self' : ''}" title="${xml(cell.detail)}">${xml(cell.label)}</td>`)
+        .join('');
+      return `<tr><th class="rowhead"><span class="pill ${row.verdict === 'PASS' ? 'pass' : 'fail'}">${row.verdict}</span> ${xml(row.label)}</th>${cells}</tr>`;
+    })
+    .join('');
+  const body = `  ${heading(run, 'blast-radius campaign')}
+  <div class="facts summary">
+    <div><span>Resilience score</span><b>${summary.resilience_score}<small> %</small></b><i>faults inside every budget</i></div>
+    <div><span>Recovered</span><b>${summary.recovered}</b><i>of ${summary.faults} faults</i></div>
+    <div><span>Slowest recovery</span><b>${fmt(summary.slowest?.recovery_ms ?? null)}<small> ms</small></b><i>${xml(summary.slowest?.label ?? 'n/a')}</i></div>
+    <div><span>Faults that spread</span><b>${summary.spreading.length}</b><i>${summary.spreading.length === 0 ? 'none beyond its limits' : xml(summary.spreading.join(', '))}</i></div>
+  </div>
+  <section class="card">
+    <header><div><span class="step-no">Blast radius</span><h2>Faulted component &times; affected component</h2></div></header>
+    <table class="matrix"><thead><tr><th>Fault</th>${head}</tr></thead><tbody>${rows}</tbody></table>
+    <p class="muted legend"><span class="heat i-none">no effect / within budget</span> <span class="heat i-minor">disturbed within limits</span> <span class="heat i-major">limit exceeded</span> <span class="heat i-down">unhealthy</span> &middot; outlined cells are the faulted component itself (recovery time)</p>
+  </section>
+  ${run.steps.map(stepHtml).join('\n')}`;
+  return page(run.scenario, run.verdict, body, run);
 }
