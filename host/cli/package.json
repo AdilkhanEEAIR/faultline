@@ -9,6 +9,10 @@
     "faultline": "./bin/faultline.js"
   },
   "dependencies": {
-    "@faultline/core": "0.1.0"
+    "@faultline/core": "0.1.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.0"
   }
 }

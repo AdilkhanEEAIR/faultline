@@ -10,18 +10,24 @@ import {
   DEFAULT_AGENT_PORT,
   PROTOCOL_VERSION,
   RunError,
+  SimAgent,
   TOOL_VERSION,
+  campaignToHtml,
   parseScenario,
   parseSystemMap,
+  runCampaign,
   runScenario,
   scenarioSystemPath,
   toHtml,
   toJUnit,
   toJson,
+  type Agent,
+  type CampaignResult,
   type RunResult,
   type Scenario,
   type SystemMap,
 } from '@faultline/core';
+import { serve } from './serve.ts';
 
 const USAGE = `faultline ${TOOL_VERSION} - fault injection and recovery verification for QNX 8.0
 
@@ -29,11 +35,21 @@ Usage:
   faultline doctor --target <ip>                 check toolchain, target and agent
   faultline deploy --target <ip>                 build, copy and start demo system + agent
   faultline run <scenario.yaml> --target <ip>    run a scenario and write reports
+  faultline campaign <system.yaml> --target <ip> fault every component in turn (blast radius)
+  faultline serve --target <ip>                  start the web dashboard
 
 Options:
-  --target <ip>   address of the QNX target (or set FAULTLINE_TARGET)
-  --port <n>      agent TCP port (default ${DEFAULT_AGENT_PORT})
-  --out <dir>     report directory for "run" (default: reports)
+  --target <ip>      address of the QNX target (or set FAULTLINE_TARGET)
+  --port <n>         agent TCP port (default ${DEFAULT_AGENT_PORT})
+  --out <dir>        report directory for "run" and "campaign" (default: reports)
+  --hang-ms <n>      campaign: length of the hang injected into every component
+                     (default 200, 0 = kill only)
+  --system <file>    serve: system map to show (default: examples/demo.system.yaml)
+  --campaign <file>  serve: show a campaign result written by "faultline campaign"
+  --http <n>         serve: HTTP port on 127.0.0.1 (default 8080)
+  --no-open          serve: do not open the browser
+  --simulate         serve: no target; a built-in simulator invents the numbers
+                     (development mode for UI work, never for measurements)
 
 Exit codes: 0 all budgets met, 1 at least one budget violated, 2 tool error.`;
 
@@ -46,6 +62,12 @@ interface Args {
   target: string | undefined;
   port: number;
   out: string;
+  hangMs: number;
+  system: string | undefined;
+  campaign: string | undefined;
+  http: number;
+  open: boolean;
+  simulate: boolean;
 }
 
 function parseArgs(argv: string[]): Args {
@@ -55,6 +77,12 @@ function parseArgs(argv: string[]): Args {
     target: process.env.FAULTLINE_TARGET,
     port: DEFAULT_AGENT_PORT,
     out: 'reports',
+    hangMs: 200,
+    system: undefined,
+    campaign: undefined,
+    http: 8080,
+    open: true,
+    simulate: false,
   };
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i] as string;
@@ -68,11 +96,23 @@ function parseArgs(argv: string[]): Args {
     if (arg === '--target') args.target = value();
     else if (arg === '--port') args.port = Number(value());
     else if (arg === '--out') args.out = value();
+    else if (arg === '--hang-ms') args.hangMs = Number(value());
+    else if (arg === '--system') args.system = value();
+    else if (arg === '--campaign') args.campaign = value();
+    else if (arg === '--http') args.http = Number(value());
+    else if (arg === '--no-open') args.open = false;
+    else if (arg === '--simulate') args.simulate = true;
     else if (arg.startsWith('--')) throw new UsageError(`unknown option ${arg}`);
     else args.positional.push(arg);
   }
   if (!Number.isInteger(args.port) || args.port < 1 || args.port > 65535) {
     throw new UsageError('--port must be a TCP port number');
+  }
+  if (!Number.isInteger(args.http) || args.http < 1 || args.http > 65535) {
+    throw new UsageError('--http must be a TCP port number');
+  }
+  if (!Number.isInteger(args.hangMs) || args.hangMs < 0 || args.hangMs > 5000) {
+    throw new UsageError('--hang-ms must be 0..5000');
   }
   return args;
 }
@@ -197,14 +237,15 @@ function deploy(args: Args): number {
 
 // ---------------------------------------------------------------- run
 
+function read(p: string): string {
+  try {
+    return readFileSync(p, 'utf8');
+  } catch (err) {
+    throw new ConfigError(`cannot read ${p}: ${(err as Error).message}`);
+  }
+}
+
 function loadScenario(file: string): { system: SystemMap; scenario: Scenario } {
-  const read = (p: string): string => {
-    try {
-      return readFileSync(p, 'utf8');
-    } catch (err) {
-      throw new ConfigError(`cannot read ${p}: ${(err as Error).message}`);
-    }
-  };
   const scenarioText = read(file);
   const systemFile = path.resolve(path.dirname(file), scenarioSystemPath(scenarioText, file));
   const system = parseSystemMap(read(systemFile), path.basename(systemFile));
@@ -212,15 +253,18 @@ function loadScenario(file: string): { system: SystemMap; scenario: Scenario } {
 }
 
 function printSummary(run: RunResult): void {
-  const rows = run.steps.map((s) => [
+  const rows = run.steps.map((s) => {
+    const limit = s.checks.find((c) => c.name === 'recovered_within_ms')?.limit;
+    return [
     String(s.index + 1),
     s.kind,
     s.target,
-    s.recovery_ms === null ? 'not recovered' : `${s.recovery_ms.toFixed(1)} ms`,
-    `${s.checks.find((c) => c.name === 'recovered_within_ms')?.limit ?? s.budget_ms} ms`,
+    s.recovered === null ? '-' : s.recovery_ms === null ? 'not recovered' : `${s.recovery_ms.toFixed(1)} ms`,
+    limit === undefined ? '-' : `${limit} ms`,
     s.deadline === null ? '-' : `${s.deadline.excess} (of ${s.deadline.missed})`,
     s.verdict,
-  ]);
+  ];
+  });
   const header = ['#', 'fault', 'target', 'recovery', 'budget', 'excess misses', 'verdict'];
   const widths = header.map((h, i) => Math.max(h.length, ...rows.map((r) => (r[i] ?? '').length)));
   const line = (cells: string[]): string => `  ${cells.map((c, i) => c.padEnd(widths[i] ?? 0)).join('  ')}`;
@@ -237,9 +281,7 @@ async function run(args: Args): Promise<number> {
   const target = requireTarget(args);
   const { system, scenario } = loadScenario(file);
 
-  const agent = await AgentClient.connect(target, args.port).catch((err: Error) => {
-    throw new RunError(`${err.message}; is the agent running? Try "faultline deploy"`);
-  });
+  const agent = await connectAgent(target, args.port);
   let result: RunResult;
   try {
     console.log(`FaultLine ${TOOL_VERSION}: scenario "${scenario.name}" on system "${system.name}"`);
@@ -265,6 +307,85 @@ async function run(args: Args): Promise<number> {
   return result.verdict === 'PASS' ? 0 : 1;
 }
 
+// ---------------------------------------------------------------- campaign
+
+function connectAgent(target: string, port: number): Promise<AgentClient> {
+  return AgentClient.connect(target, port).catch((err: Error) => {
+    throw new RunError(`${err.message}; is the agent running? Try "faultline deploy"`);
+  });
+}
+
+function printMatrix(campaign: CampaignResult): void {
+  const header = ['fault', ...campaign.components, 'verdict'];
+  const rows = campaign.rows.map((r) => [r.label, ...r.cells.map((c) => (c.self ? `[${c.label}]` : c.label)), r.verdict]);
+  const widths = header.map((h, i) => Math.max(h.length, ...rows.map((r) => (r[i] ?? '').length)));
+  const line = (cells: string[]): string => `  ${cells.map((c, i) => c.padEnd(widths[i] ?? 0)).join('  ')}`;
+  console.log(`\n${line(header)}`);
+  console.log(line(widths.map((w) => '-'.repeat(w))));
+  rows.forEach((r) => console.log(line(r)));
+  console.log('  [..] = the faulted component itself (time measured against its budget)');
+}
+
+async function campaign(args: Args): Promise<number> {
+  const file = args.positional[0];
+  if (file === undefined) {
+    throw new UsageError('campaign needs a system map file');
+  }
+  const target = requireTarget(args);
+  const system = parseSystemMap(read(file), path.basename(file));
+  const agent = await connectAgent(target, args.port);
+  let result: CampaignResult;
+  try {
+    console.log(`FaultLine ${TOOL_VERSION}: blast-radius campaign on system "${system.name}"`);
+    result = await runCampaign(agent, system, { hang_ms: args.hangMs, log: (l) => console.log(l) });
+  } finally {
+    agent.close();
+  }
+
+  mkdirSync(args.out, { recursive: true });
+  const base = path.join(args.out, `campaign-${system.name}`);
+  writeFileSync(`${base}.json`, `${JSON.stringify(result, null, 2)}\n`);
+  writeFileSync(`${base}.html`, campaignToHtml(result));
+  writeFileSync(`${base}.junit.xml`, toJUnit(result.run));
+
+  printMatrix(result);
+  const s = result.summary;
+  console.log(
+    `\nResilience score: ${s.resilience_score}% (${s.within_budget}/${s.faults} faults inside every budget), ` +
+      `slowest recovery ${s.slowest === null ? 'n/a' : `${s.slowest.recovery_ms.toFixed(1)} ms (${s.slowest.label})`}`,
+  );
+  const shown = base.split(path.sep).join('/');
+  console.log(`Reports: ${shown}.json  ${shown}.html  ${shown}.junit.xml`);
+  console.log(`Heat map in the dashboard: faultline serve --target <ip> --campaign ${shown}.json`);
+  return result.run.verdict === 'PASS' ? 0 : 1;
+}
+
+// ---------------------------------------------------------------- serve
+
+async function serveCommand(args: Args): Promise<number> {
+  const systemFile = args.system ?? path.join(repoRoot, 'examples', 'demo.system.yaml');
+  const system = parseSystemMap(read(systemFile), path.basename(systemFile));
+  const loaded = args.campaign === undefined ? null : (JSON.parse(read(args.campaign)) as CampaignResult);
+  if (loaded !== null && (!Array.isArray(loaded.rows) || loaded.run === undefined)) {
+    throw new ConfigError(`${args.campaign}: not a campaign result written by "faultline campaign"`);
+  }
+  const agent: Agent = args.simulate ? new SimAgent() : await connectAgent(requireTarget(args), args.port);
+  try {
+    await serve({
+      agent,
+      system,
+      mode: args.simulate ? 'simulator' : 'target',
+      httpPort: args.http,
+      staticDir: path.join(repoRoot, 'host', 'dashboard', 'dist'),
+      campaign: loaded,
+      open: args.open,
+    });
+  } finally {
+    agent.close();
+  }
+  return 0;
+}
+
 // ---------------------------------------------------------------- main
 
 async function main(): Promise<number> {
@@ -276,6 +397,10 @@ async function main(): Promise<number> {
       return deploy(args);
     case 'run':
       return run(args);
+    case 'campaign':
+      return campaign(args);
+    case 'serve':
+      return serveCommand(args);
     case 'help':
     case '--help':
     case '-h':
