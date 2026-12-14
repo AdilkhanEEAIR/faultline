@@ -25,3 +25,7 @@ CLAUDE.md
 .idea/
 Thumbs.db
 .DS_Store
+
+# Submission drafts: kept locally, not part of the repository
+docs/devpost.md
+docs/video-script.md
